@@ -123,6 +123,10 @@ MAPEO_OP_NUMEROS = {
     "Cant_completa": "cant_consumida",
     "Fecha_terminacion": "f851_fecha_terminacion",
     "Estado": "estados",
+    "Id_extension1": "ext1",
+    "Id_extension2": "ext2",
+    "rowid_bodega": "bodega",
+    "id_barras_principal": "cod_barras",
 }
 
 ESTADOS_OP = {"Aprobado": 1, "Comprometido": 2, "Cumplido": 3}
