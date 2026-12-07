@@ -70,6 +70,17 @@ def _marcar(id_registro, estado, detalle=None):
                          {"estado": estado, "detalle": detalle, "id": id_registro})
 
 
+def _anotar(id_registro, observacion):
+    """Deja el motivo en resultado_siesa sin cambiar el estado: el registro sigue pendiente y se reintenta."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE registro_produccion SET resultado_siesa = :obs "
+                              "WHERE id = :id AND registro_siesa = 0"),
+                         {"obs": observacion[:500], "id": id_registro})
+    except Exception:
+        logging.exception("No se pudo anotar la observación del registro %s", id_registro)
+
+
 def _texto(valor):
     return "" if pd.isna(valor) else str(valor).strip()
 
@@ -112,6 +123,8 @@ def _enviar_pendientes():
             )
             if df_op.loc[filtro].empty:
                 logging.info("Registro %s: Docto %s no está en op_numeros", row["id"], row["Docto"])
+                _anotar(row["id"], f"Pendiente: la OP {row['Docto']} no está en op_numeros "
+                                   f"para {row['tipo_inv']} / {row['und']}")
                 continue
 
             op = df_op.loc[filtro].iloc[0]
@@ -157,7 +170,9 @@ def _enviar_pendientes():
                 ]
             }
         except Exception as e:
-            logging.warning("Registro %s (Docto %s): no se pudo preparar: %s", row["id"], row["Docto"], e)
+            logging.warning("Registro %s (Docto %s): no se pudo preparar: %s", row["id"], row["Docto"], e,
+                            exc_info=True)
+            _anotar(row["id"], f"Pendiente, no se pudo preparar: {type(e).__name__}: {e}")
             continue
 
         # 2. Enviar la entrega a SIESA
