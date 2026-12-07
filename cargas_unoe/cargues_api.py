@@ -1,143 +1,146 @@
-import requests
-import pandas as pd
-from sqlalchemy import create_engine, text
-from dotenv import load_dotenv
-import urllib
-from datetime import datetime
-import pyodbc
-import os
+"""Envía a SIESA (entregas EPP) los registros pendientes de registro_produccion (endpoint /cargar-siesa).
+
+Estados de registro_produccion.registro_siesa:
+    0 = pendiente, 1 = enviado, 3 = rechazado por SIESA o sin respuesta,
+    4 = rechazado al ajustar el componente (ver cambio_cant_op).
+"""
 import logging
-from cambio_lotes_impre import cambiar_lotes, crear_lote
-from cambio_cant_op import cambiar_componente
-from eliminar_comp import tpk, componente
-from cambio_lotes_impre import lote_bodega
+import os
+import sys
+from datetime import datetime
 
-# Configurar logging
-logging.basicConfig(
-    filename="envio_siesa.log",
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s"
-)
+# Permite ejecutar este archivo directamente (python cargas_unoe/cargues_api.py)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Cargar variables del archivo .env
-load_dotenv()
+import pandas as pd
+import requests
+from sqlalchemy import text
 
-CONNI_KEY = os.getenv("CONNI_KEY")
-CONNI_TOKEN = os.getenv("CONNI_TOKEN")
+import config
+from connekta import HEADERS, cantidad_siesa
+from db import bloqueo, engine
+from cambio_lotes_impre import cambiar_lotes, crear_lote, lote_bodega
+from cambio_cant_op import ERROR_CANTIDAD_COMPONENTE, cambiar_componente
+from eliminar_comp import componente, tpk
 
-#Conexion a la base de datos
-params = urllib.parse.quote_plus(
-    "DRIVER=ODBC Driver 18 for SQL Server;"
-    "SERVER=myappskos.database.windows.net;"
-    "DATABASE=kos_apps;"
-    "UID=kos;"
-    "PWD=Ol38569824*;"
-    "TrustServerCertificate=yes;"
-    "Encrypt=yes;"
-)
+PENDIENTE, ENVIADO, CON_ERROR = 0, 1, 3
 
-engine_str = f"mssql+pyodbc:///?odbc_connect={params}"
-engine = create_engine(engine_str)
 
-headers = {
-        "ConniKey": CONNI_KEY,
-        "ConniToken": CONNI_TOKEN
-    }
+def _leer_pendientes():
+    with engine.connect() as conn:
+        df = pd.read_sql(text("""
+            SELECT
+                rp.Id id,
+                rp.numero_op Docto,
+                rp.fecha Fecha,
+                rp.produccion Cantidad,
+                m.nombre Maquina,
+                pp.nombre_operario operario,
+                cc.centro 'Centro de Trabajo',
+                cc.tipo_inv tipo_inv,
+                cc.und und,
+                rp.lote,
+                rp.kg_lote
+            FROM registro_produccion rp
+                LEFT JOIN maquinas m ON rp.maquina = m.Id
+                LEFT JOIN personal_planta pp ON rp.operario = pp.Id
+                LEFT JOIN centro_costos cc ON m.centro_costos_id = cc.Id
+            WHERE registro_siesa = 0
+                  AND rp.fecha >= DATEADD(MONTH, -2, CAST(GETDATE() AS DATE));
+        """), conn)
+        df["lote"] = df["lote"].astype(str).str.strip()
 
-API_URL = os.getenv("API_CARGUES_SIESA")
+        df_op = pd.read_sql(text("SELECT * FROM op_numeros"), conn)
+        df_op["und_medida"] = df_op["und_medida"].astype(str).str.strip()
+    return df, df_op
+
+
+def _marcar(id_registro, estado, detalle=None):
+    """Guarda el resultado de un registro apenas SIESA responde (una transacción por registro).
+
+    Así, si el proceso falla más adelante, lo ya enviado queda marcado y no se reenvía duplicado.
+    """
+    with engine.begin() as conn:
+        if detalle is None:
+            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado WHERE id = :id"),
+                         {"estado": estado, "id": id_registro})
+        else:
+            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado, resultado_siesa = :detalle "
+                              "WHERE id = :id"),
+                         {"estado": estado, "detalle": detalle, "id": id_registro})
+
+
+def _texto(valor):
+    return "" if pd.isna(valor) else str(valor).strip()
+
+
+def _detalle_error(response):
+    try:
+        return str(response.json()["detalle"][0]["f_detalle"])
+    except Exception:
+        return f"HTTP {response.status_code}: {response.text[:200]}"
+
 
 def enviar_datos_a_siesa():
-    try:
-        # 1. Leer registros pendientes
-        with engine.connect() as conn:
-            query = text("""
-                SELECT
-                    rp.Id id,
-                    rp.numero_op Docto,
-                    rp.fecha Fecha,
-                    rp.produccion Cantidad,
-                    m.nombre Maquina,
-                    pp.nombre_operario operario,
-                    cc.centro 'Centro de Trabajo',
-                    cc.tipo_inv tipo_inv,
-                    cc.und und,
-                    rp.lote,
-                    rp.kg_lote
-                FROM registro_produccion rp
-                    LEFT JOIN maquinas m ON rp.maquina = m.Id
-                    LEFT JOIN personal_planta pp ON rp.operario= pp.Id
-                    LEFT JOIN centro_costos cc on m.centro_costos_id = cc.Id
-                WHERE registro_siesa = 0
-                      AND rp.fecha >= DATEADD(MONTH, -2, CAST(GETDATE() AS DATE));
-            """)
-            df = pd.read_sql(query, conn) # Tabla de Registros de OP
-            df["lote"] = df["lote"].astype(str).str.strip()
-
-            query_ops =text("""
-                    SELECT *    
-                    FROM op_numeros           
-            """)
-            df_op = pd.read_sql(query_ops,conn)
-            df_op["und_medida"] = df_op["und_medida"].astype(str).str.strip() #Tabla de Ordenes de Produccion sin espacios
-
-        if df.empty:
-            logging.info("No hay registros pendientes.")
+    with bloqueo("cargar-siesa") as adquirido:
+        if not adquirido:
+            logging.warning("cargar-siesa ya se está ejecutando; se omite esta llamada.")
             return
-
-        # 2. Procesar cada registro
-        with engine.begin() as conn: 
-            for _, row in df.iterrows():
-
-                try:
-
-                    filtro = (
-                    (df_op["docto"] == row["Docto"]) &
-                    (df_op["tipo_inv"] == row["tipo_inv"]) &
-                    (df_op["und_medida"] == row["und"])
-                    )
-
-                    if df_op.loc[filtro].empty:
-                        print(f"No se encontraron resultados para Docto {row['Docto']}")
-                        continue  # Salta a la siguiente fila
-
-                    print(df_op.loc[filtro])
-
-                    item=df_op.loc[filtro,"id_item"].values[0] #Item Padre
-                    lote=df_op.loc[filtro,"lote"].values[0] #Lote predeterminado de la OP
-                    ext1=df_op.loc[filtro,"ext1"].values[0]
-                    ext2=df_op.loc[filtro,"ext2"].values[0]
-                    cantidad=df_op.loc[filtro,"cantidad"].values[0]
-                    bodega=df_op.loc[filtro,"bodega"].values[0]
-                    cantidad_carga=row["Cantidad"]
-
-                    if df_op.loc[filtro,"tipo_inv"].values[0]=="IN1410K.ex" and df_op.loc[filtro,"und_medida"].values[0]=="KG" :
-                        lote_rollo=row["lote"]
-                        cambiar_lotes(lote_rollo,ext1,ext2,cantidad,row["Docto"],item)  #Cambiar el item del componente de la OP
-                        lote=lote_rollo #Lote registrado en la OP
-                        cantidad_carga=row["kg_lote"] #Cantidad en Kilos a cargar
-                        item_compo=componente(row["Docto"],item)
-                        bodega_comp = lote_bodega(lote_rollo)
-                        tpk(cantidad_carga,lote_rollo,item_compo,bodega_comp, "029") #traslado
-                        crear_lote(lote_rollo,item,ext1,ext2)
+        try:
+            _enviar_pendientes()
+        except Exception:
+            logging.exception("Error general al enviar registros a SIESA.")
 
 
-                except Exception as e:
-                    print(f"No se encontraron resultados {row['Docto']} : {e}")
-                    continue
+def _enviar_pendientes():
+    df, df_op = _leer_pendientes()
+    if df.empty:
+        logging.info("No hay registros pendientes.")
+        return
 
-                payload = {
-                    #Documento
-                    "Documentos": [
-                        {
+    logging.info("Registros pendientes para SIESA: %s", len(df))
+    corregir_componentes = False
+
+    for _, row in df.iterrows():
+        # 1. Preparar el registro (y, si es rollo impreso en KG, cambiar el lote en la OP y trasladar el rollo)
+        es_rollo = False
+        try:
+            filtro = (
+                (df_op["docto"] == row["Docto"]) &
+                (df_op["tipo_inv"] == row["tipo_inv"]) &
+                (df_op["und_medida"] == row["und"])
+            )
+            if df_op.loc[filtro].empty:
+                logging.info("Registro %s: Docto %s no está en op_numeros", row["id"], row["Docto"])
+                continue
+
+            op = df_op.loc[filtro].iloc[0]
+            item, lote, ext1, ext2 = op["id_item"], op["lote"], op["ext1"], op["ext2"]
+            cantidad_carga = row["Cantidad"]
+
+            es_rollo = op["tipo_inv"] == "IN1410K.ex" and op["und_medida"] == "KG"
+            if es_rollo:
+                lote_rollo = row["lote"]
+                cambiar_lotes(lote_rollo, ext1, ext2, op["cantidad"], row["Docto"], item)
+                lote = lote_rollo  # Lote registrado en producción
+                cantidad_carga = row["kg_lote"]  # Kilos a cargar
+                item_compo = componente(row["Docto"], item)
+                bodega_comp = lote_bodega(lote_rollo)
+                tpk(cantidad_carga, lote_rollo, item_compo, bodega_comp, config.BODEGA_CONSUMO_ROLLOS)
+                crear_lote(lote_rollo, item, ext1, ext2)
+
+            fecha = row["Fecha"].strftime('%Y%m%d') if isinstance(row["Fecha"], datetime) else row["Fecha"]
+            payload = {
+                "Documentos": [
+                    {
                         "f350_id_tipo_docto": "EPP",
                         "f350_consec_docto": 1,
-                        "f350_fecha": str(row["Fecha"].strftime('%Y%m%d') if isinstance(row["Fecha"], datetime) else row["Fecha"]),
-                        "f350_notas": str(row["operario"]+" "+row["Maquina"])
-                        }
-                    ],
-                    #Movimiento
-                    "Movimientos": [
-                        {
+                        "f350_fecha": str(fecha),
+                        "f350_notas": f"{_texto(row['operario'])} {_texto(row['Maquina'])}".strip()
+                    }
+                ],
+                "Movimientos": [
+                    {
                         "f470_id_tipo_docto": "EPP",
                         "f470_consec_docto": 1,
                         "f470_nro_registro": 1,
@@ -147,55 +150,50 @@ def enviar_datos_a_siesa():
                         "f470_codigo_barras": "",
                         "f470_id_ext1_detalle": str(ext1),
                         "f470_id_ext2_detalle": str(ext2),
-                        "f470_id_bodega": "026", # Cambiar Dinamico
+                        "f470_id_bodega": config.BODEGA_PLANTA,
                         "f470_id_lote": str(lote),
-                        "f470_cant_base_entrega": int(cantidad_carga)
-                        }
-                    ]
-                }
+                        "f470_cant_base_entrega": cantidad_siesa(cantidad_carga)
+                    }
+                ]
+            }
+        except Exception as e:
+            logging.warning("Registro %s (Docto %s): no se pudo preparar: %s", row["id"], row["Docto"], e)
+            continue
 
-                try:
-                    response = requests.post(API_URL, json=payload, headers=headers)
+        # 2. Enviar la entrega a SIESA
+        try:
+            response = requests.post(config.API_CARGUES_SIESA, json=payload, headers=HEADERS,
+                                     timeout=config.TIMEOUT_SIESA)
+        except requests.RequestException as e:
+            # No se sabe si SIESA alcanzó a registrarla: se marca con error para revisarla y no reenviarla a ciegas.
+            logging.error("Registro %s: sin respuesta de SIESA: %s", row["id"], e)
+            _marcar(row["id"], CON_ERROR,
+                    f"Sin respuesta de SIESA ({type(e).__name__}). Verificar en SIESA antes de reenviar.")
+            continue
 
-                    if response.status_code == 200:
-                        # Marcar registro como enviado
-                        conn.execute(
-                            text("UPDATE registro_produccion SET registro_siesa = 1 WHERE id = :id"),
-                            {"id": row["id"]}
-                        )
-                        logging.info(f"Registro ID {row['id']} enviado y actualizado.")
-                    else:
+        # 3. Guardar el resultado
+        if response.status_code == 200:
+            try:
+                _marcar(row["id"], ENVIADO)
+                logging.info("Registro %s enviado a SIESA.", row["id"])
+            except Exception:
+                logging.critical("ATENCIÓN: SIESA recibió el registro %s pero no se pudo marcar como enviado. "
+                                 "Márquelo con registro_siesa = 1 para no duplicarlo.", row["id"], exc_info=True)
+        else:
+            if es_rollo:
+                # Reversa del traslado: el rollo vuelve a la bodega de planta
+                tpk(cantidad_carga, lote_rollo, item_compo, config.BODEGA_CONSUMO_ROLLOS, config.BODEGA_PLANTA)
+            detalle = _detalle_error(response)
+            _marcar(row["id"], CON_ERROR, detalle)
+            logging.error("Registro %s rechazado por SIESA: %s", row["id"], detalle)
+            if detalle == ERROR_CANTIDAD_COMPONENTE:
+                corregir_componentes = True
 
-                        if df_op.loc[filtro,"tipo_inv"].values[0]=="IN1410K.ex" and df_op.loc[filtro,"und_medida"].values[0]=="KG":
-                            tpk(cantidad_carga,lote_rollo,item_compo,"029", "026") #Reversa del traslado en caso de error
+    # 4. Ajustar componentes una sola vez, con todos los rechazos ya guardados
+    if corregir_componentes:
+        cambiar_componente()
 
-                        conn.execute(
-                            text("UPDATE registro_produccion SET registro_siesa = 3 WHERE id = :id"),
-                            {"id": row["id"]}
-                        )
-
-                        logging.error(f"Error API para ID {row['id']}: {response.status_code} - {response.text}")
-                        
-                        data = response.json()
-
-                        f_detalle = data["detalle"][0]["f_detalle"]                        
-                        
-                        conn.execute(
-                             text("UPDATE registro_produccion SET resultado_siesa = :detalle WHERE id = :id"),
-                                {"detalle": f_detalle, "id": row["id"]}
-                        )
-
-                        if f_detalle == "5-Argument 'Number' is not a valid value." :
-                            cambiar_componente() #Modifica el componente de la OP de Hojilla, cuando el valor es superior a la OP
-
-                except Exception as e:
-                    logging.exception(f"Excepción en envío del ID {row['id']}: {e}")
-                    continue
-
-    except Exception as e:
-        print("error")
-        logging.exception("Error general al ejecutar el proceso.")
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     enviar_datos_a_siesa()
-

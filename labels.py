@@ -1,35 +1,46 @@
-import os
+"""Genera etiquetas QR y Code128 de una OP (herramienta de consola).
+
+Uso: python labels.py
+"""
 import math
-import qrcode
+import os
+
 import barcode
+import qrcode
 from barcode.writer import ImageWriter
-import pandas as pd
-from dotenv import load_dotenv
-from consultas_sql_excel import fetch_data
 
-# Cargar variables del archivo .env
-load_dotenv()
+import config
+from connekta import consultar_sin_paginacion
+from consultas_sql_excel import preparar_op_numeros
+from db import columnas_tabla
 
-API_OP_NUMEROS = os.getenv("API_OP_NUMEROS")
-df = fetch_data(API_OP_NUMEROS)
-df["docto"] = df["docto"].astype(str)
 
-# Crear carpetas si no existen
-os.makedirs("Barcodes/Qr", exist_ok=True)
-os.makedirs("Barcodes/Code128", exist_ok=True)
+def cargar_ops():
+    """OPs desde Connekta, con las mismas columnas de la tabla op_numeros."""
+    df = preparar_op_numeros(consultar_sin_paginacion(config.API_OP_NUMEROS), columnas_tabla("op_numeros"))
+    df["docto"] = df["docto"].astype(str)
+    return df
 
-def procesar_op(numero_op):
+
+def _texto(valor):
+    return "" if valor is None else str(valor).strip()
+
+
+def procesar_op(df, numero_op):
     if numero_op not in df["docto"].values:
         print("No Existe OP. Intente nuevamente.")
         return
 
     filtro = (df["docto"] == numero_op) & (df["tipo_inv"] == "IN1430K.ex")
+    if df.loc[filtro].empty:
+        print("La OP no tiene producto terminado (IN1430K.ex).")
+        return
 
     Cantidad_OP = df.loc[filtro, "cantidad"].values[0]
     item = df.loc[filtro, "id_item"].values[0]
     lote = df.loc[filtro, "lote"].values[0]
-    ext1 = df.loc[filtro, "ext1"].values[0].strip()
-    ext2 = df.loc[filtro, "ext2"].values[0].strip()
+    ext1 = _texto(df.loc[filtro, "ext1"].values[0])
+    ext2 = _texto(df.loc[filtro, "ext2"].values[0])
 
     Unidad_empaque_caja = int(input("Digite Cantidad por Caja:").strip())
     Unidad_Tira = int(input("Digite Cantidad por tira:").strip())
@@ -72,13 +83,25 @@ def procesar_op(numero_op):
         codigo128 = barcode.get('code128', cadena_codificada_saldo, writer=ImageWriter())
         codigo128.save(os.path.join("Barcodes", "Code128", "codigo_ean128_saldof"))
 
-# Bucle principal para múltiples OP
-while True:
-    opcion = input("¿Desea imprimir otra OP [S][N]? ").strip().upper()
-    if opcion == "N":
-        break
-    elif opcion == "S":
-        Numero_op = input("Digite la Orden de Produccion: ").strip()
-        procesar_op(Numero_op)
-    else:
-        print("Opción inválida. Use 'S' o 'N'.")
+
+def main():
+    df = cargar_ops()
+
+    # Crear carpetas si no existen
+    os.makedirs("Barcodes/Qr", exist_ok=True)
+    os.makedirs("Barcodes/Code128", exist_ok=True)
+
+    # Bucle principal para múltiples OP
+    while True:
+        opcion = input("¿Desea imprimir otra OP [S][N]? ").strip().upper()
+        if opcion == "N":
+            break
+        elif opcion == "S":
+            numero_op = input("Digite la Orden de Produccion: ").strip()
+            procesar_op(df, numero_op)
+        else:
+            print("Opción inválida. Use 'S' o 'N'.")
+
+
+if __name__ == "__main__":
+    main()
