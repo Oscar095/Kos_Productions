@@ -6,7 +6,6 @@ Cada cambio de estado queda en registro_siesa_log (historial que muestra el pane
 import logging
 import os
 import sys
-from datetime import datetime
 
 # Permite ejecutar este archivo directamente (python cargas_unoe/cargues_api.py)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,7 +15,7 @@ import requests
 from sqlalchemy import text
 
 import config
-from connekta import HEADERS, cantidad_siesa
+from connekta import HEADERS, cantidad_siesa, detalle_error, fecha_siesa
 from db import bloqueo, engine
 from registros import CON_ERROR, ENVIADO, anotar, marcar
 from cambio_lotes_impre import cambiar_lotes, crear_lote, lote_bodega
@@ -76,13 +75,6 @@ def bodega_entrega(rowid_bodega_op):
     return codigo
 
 
-def _detalle_error(response):
-    try:
-        return str(response.json()["detalle"][0]["f_detalle"])
-    except Exception:
-        return f"HTTP {response.status_code}: {response.text[:200]}"
-
-
 def enviar_datos_a_siesa():
     with bloqueo("cargar-siesa") as adquirido:
         if not adquirido:
@@ -122,6 +114,8 @@ def _enviar_pendientes():
             item, lote, ext1, ext2 = op["id_item"], op["lote"], op["ext1"], op["ext2"]
             cantidad_carga = row["Cantidad"]
 
+            # Fecha de producción: la misma para el traslado, el lote y la entrega (SIESA valida "a la fecha")
+            fecha_doc = row["Fecha"]
             es_rollo = op["tipo_inv"] == "IN1410K.ex" and op["und_medida"] == "KG"
             if es_rollo:
                 lote_rollo = row["lote"]
@@ -130,17 +124,24 @@ def _enviar_pendientes():
                 cantidad_carga = row["kg_lote"]  # Kilos a cargar
                 item_compo = componente(row["Docto"], item)
                 bodega_comp = lote_bodega(lote_rollo)
-                tpk(cantidad_carga, lote_rollo, item_compo, bodega_comp, config.BODEGA_CONSUMO_ROLLOS)
-                crear_lote(lote_rollo, item, ext1, ext2)
+                trasladado, detalle_tpk = tpk(cantidad_carga, lote_rollo, item_compo, bodega_comp,
+                                             config.BODEGA_CONSUMO_ROLLOS, fecha=fecha_doc)
+                if not trasladado:
+                    # Sin el rollo en la 029, la entrega fallaría con "Existencias a la fecha ... Bodega: 029"
+                    marcar(row["id"], CON_ERROR,
+                           f"No se pudo trasladar el rollo {lote_rollo} de la {bodega_comp} a la "
+                           f"{config.BODEGA_CONSUMO_ROLLOS}: {detalle_tpk}",
+                           origen=ORIGEN, bodega=bodega_comp, cantidad=cantidad_carga)
+                    continue
+                crear_lote(lote_rollo, item, ext1, ext2, fecha=fecha_doc)
 
-            fecha = row["Fecha"].strftime('%Y%m%d') if isinstance(row["Fecha"], datetime) else row["Fecha"]
             bodega = bodega_entrega(op["bodega"])
             payload = {
                 "Documentos": [
                     {
                         "f350_id_tipo_docto": "EPP",
                         "f350_consec_docto": 1,
-                        "f350_fecha": str(fecha),
+                        "f350_fecha": fecha_siesa(fecha_doc),
                         "f350_notas": f"{_texto(row['operario'])} {_texto(row['Maquina'])}".strip()
                     }
                 ],
@@ -190,9 +191,9 @@ def _enviar_pendientes():
                                  "Márquelo con registro_siesa = 1 para no duplicarlo.", row["id"], exc_info=True)
         else:
             if es_rollo:
-                # Reversa del traslado: el rollo vuelve a la bodega de planta
-                tpk(cantidad_carga, lote_rollo, item_compo, config.BODEGA_CONSUMO_ROLLOS, config.BODEGA_PLANTA)
-            detalle = _detalle_error(response)
+                # Reversa del traslado: el rollo vuelve a la bodega de donde salió, con la misma fecha
+                tpk(cantidad_carga, lote_rollo, item_compo, config.BODEGA_CONSUMO_ROLLOS, bodega_comp, fecha=fecha_doc)
+            detalle = detalle_error(response)
             marcar(row["id"], CON_ERROR, detalle, origen=ORIGEN, bodega=bodega, cantidad=cantidad_carga)
             logging.error("Registro %s rechazado por SIESA: %s", row["id"], detalle)
             if detalle == ERROR_CANTIDAD_COMPONENTE:

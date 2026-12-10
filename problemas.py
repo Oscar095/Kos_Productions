@@ -26,6 +26,10 @@ _TIPOS = [
      "Cantidad rechazada por SIESA",
      "SIESA no aceptó la cantidad y el ajuste automático del componente no la resolvió. "
      "Revisar cantidades de la OP y del componente en SIESA y luego reintentar."),
+    ("traslado_029", r"^No se pudo trasladar el rollo",
+     "No se pudo trasladar el rollo a la 029",
+     "SIESA no aceptó el traslado (TPK) del rollo a la 029. Verificar que el lote tenga esos kilos en su bodega "
+     "de origen a la fecha de producción, corregir y reintentar."),
     ("existencias_029", r"^19689-.*Bodega:\s*029",
      "Sin existencias del rollo en la 029",
      "El traslado del rollo a la bodega 029 no se hizo o no alcanzó. Verificar que el lote tenga los kilos "

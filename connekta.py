@@ -1,5 +1,6 @@
 """Cliente de SIESA Connekta: consultas (GET) y utilidades para los conectores de importación (POST)."""
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
@@ -7,6 +8,29 @@ import requests
 import config
 
 HEADERS = {"ConniKey": config.CONNI_KEY, "ConniToken": config.CONNI_TOKEN}
+HORA_COLOMBIA = timezone(timedelta(hours=-5))
+
+
+def hoy_colombia():
+    """Fecha de hoy en Colombia.
+
+    El servidor de Azure corre en UTC: después de las 19:00 de Colombia allá ya es el día siguiente,
+    así que nunca se usa datetime.now() para fechas de documentos.
+    """
+    return datetime.now(HORA_COLOMBIA).date()
+
+
+def fecha_siesa(valor=None):
+    """Fecha de documento para los conectores (AAAAMMDD). Sin valor, hoy en Colombia."""
+    return (hoy_colombia() if valor is None else valor).strftime("%Y%m%d")
+
+
+def detalle_error(response):
+    """Mensaje de error de un conector de importación (f_detalle), o el código HTTP y el texto."""
+    try:
+        return str(response.json()["detalle"][0]["f_detalle"])
+    except Exception:
+        return f"HTTP {response.status_code}: {response.text[:200]}"
 
 
 def validar_respuesta(response):

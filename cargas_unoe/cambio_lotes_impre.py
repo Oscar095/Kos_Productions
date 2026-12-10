@@ -1,5 +1,4 @@
 """Cambio del lote de rollo (componente) en la OP y creación de lotes en SIESA."""
-import datetime
 import logging
 
 import pandas as pd
@@ -7,7 +6,7 @@ import requests
 from sqlalchemy import text
 
 import config
-from connekta import HEADERS, cantidad_siesa
+from connekta import HEADERS, cantidad_siesa, fecha_siesa
 from db import engine
 from eliminar_comp import componente, eliminar_lote
 
@@ -50,9 +49,12 @@ def cant_componente_op(ext1, ext2, item):
     return df.loc[filtro, "existencia"].sum()
 
 
-def crear_lote(lote_com, item_padre, ext1, ext2):
-    fecha = datetime.datetime.now()
+def crear_lote(lote_com, item_padre, ext1, ext2, *, fecha):
+    """Crea el lote del ítem padre con la fecha de producción.
 
+    Con la fecha del servidor (UTC), después de las 19:00 el lote quedaba creado "mañana" y SIESA rechazaba
+    la entrega: "La fecha de creación del lote es posterior a la fecha del movimiento".
+    """
     payload = {
         "Versión": [
             {
@@ -60,8 +62,8 @@ def crear_lote(lote_com, item_padre, ext1, ext2):
                 "f403_id_item": int(item_padre),
                 "f403_id_ext1_detalle": str(ext1),
                 "f403_id_ext2_detalle": str(ext2),
-                "f403_fecha_creacion": str(fecha.strftime('%Y%m%d')),
-                "f403_fecha_vcto": str(fecha.strftime('%Y%m%d'))
+                "f403_fecha_creacion": fecha_siesa(fecha),
+                "f403_fecha_vcto": fecha_siesa(fecha)
             }
         ]
     }

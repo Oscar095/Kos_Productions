@@ -1,18 +1,19 @@
 """Traslados TPK de rollos y manejo de componentes de la OP en SIESA."""
-import datetime
 import logging
 
 import pandas as pd
 import requests
 
 import config
-from connekta import HEADERS, validar_respuesta
+from connekta import HEADERS, detalle_error, fecha_siesa, validar_respuesta
 
 
-def tpk(cant, lote, item_comp, bodega_comp, bodega_ent):
-    """Traslada `cant` kilos del lote desde `bodega_comp` hacia `bodega_ent` (documento TPK)."""
-    fecha = datetime.datetime.now()
+def tpk(cant, lote, item_comp, bodega_comp, bodega_ent, *, fecha):
+    """Traslada `cant` kilos del lote desde `bodega_comp` hacia `bodega_ent` (documento TPK).
 
+    `fecha` debe ser la misma de la entrega (fecha de producción): SIESA valida las existencias de la 029
+    "a la fecha" del EPP, así que un traslado con fecha posterior no le sirve. Devuelve (ok, detalle_error).
+    """
     payload = {
         "Inicial": [
             {
@@ -26,7 +27,7 @@ def tpk(cant, lote, item_comp, bodega_comp, bodega_ent):
                 "f350_id_co": "001",
                 "f350_id_tipo_docto": "TPK",
                 "f350_consec_docto": "1",
-                "f350_fecha": str(fecha.strftime('%Y%m%d')),
+                "f350_fecha": fecha_siesa(fecha),
                 "f350_id_tercero": "",
                 "f350_id_clase_docto": "67",
                 "f350_ind_estado": "1",
@@ -95,12 +96,15 @@ def tpk(cant, lote, item_comp, bodega_comp, bodega_ent):
 
     try:
         response = requests.post(config.API_TPK, json=payload, headers=HEADERS, timeout=config.TIMEOUT_SIESA)
-        if response.status_code == 200:
-            logging.info("TPK lote %s: %s kg de %s a %s", lote, cant, bodega_comp, bodega_ent)
-        else:
-            logging.error("Error TPK lote %s: %s - %s", lote, response.status_code, response.text)
     except Exception as e:
         logging.error("Excepción en TPK lote %s: %s", lote, e)
+        return False, f"sin respuesta de SIESA ({type(e).__name__})"
+    if response.status_code == 200:
+        logging.info("TPK lote %s: %s kg de %s a %s (fecha %s)", lote, cant, bodega_comp, bodega_ent,
+                     payload["Documentos"][0]["f350_fecha"])
+        return True, None
+    logging.error("Error TPK lote %s: %s - %s", lote, response.status_code, response.text)
+    return False, detalle_error(response)
 
 
 def componente(docto, item):
