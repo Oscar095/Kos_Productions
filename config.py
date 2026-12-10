@@ -44,8 +44,12 @@ CREAR_LOTES = _env("CREAR_LOTES")
 TIMEOUT_SIESA = int(_env("TIMEOUT_SIESA", "120"))
 
 # --- Seguridad de los endpoints ---
-# Si está definida, cada llamada debe enviar la cabecera X-API-Key con este valor.
+# Variable de entorno API_KEY: si está definida, cada llamada debe enviar la cabecera HTTP X-API-Key con este valor.
 API_KEY = _env("API_KEY")
+
+# Entregas EPP en la bodega de la línea de la OP (1, por defecto) o siempre en planta 026 (0).
+# Permite volver a 026 desde Azure (variable ENTREGA_EN_BODEGA_OP=0) sin desplegar código.
+ENTREGA_EN_BODEGA_OP = _env("ENTREGA_EN_BODEGA_OP", "1") == "1"
 
 # --- Bodegas SIESA: rowid (f150_rowid) -> código (f150_id) ---
 BODEGAS = {
@@ -54,5 +58,5 @@ BODEGAS = {
     16: "021", 17: "018", 18: "017", 19: "070", 20: "015", 21: "031", 22: "016",
     23: "032", 24: "024", 25: "055", 26: "025",
 }
-BODEGA_PLANTA = "026"            # Entregas de producción (EPP) y reversa de traslados
+BODEGA_PLANTA = "026"            # Reversa de traslados y entrega cuando la OP no trae una bodega conocida
 BODEGA_CONSUMO_ROLLOS = "029"    # Bodega a la que se trasladan los rollos impresos para consumirlos en la OP

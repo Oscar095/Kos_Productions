@@ -10,7 +10,10 @@ import pandas as pd
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
+sys.path.insert(0, os.path.join(RAIZ, "cargas_unoe"))
 
+import config  # noqa: E402
+import cargues_api  # noqa: E402
 from connekta import cantidad_siesa  # noqa: E402
 from consultas_sql_excel import parse_siesa_date, preparar_op_numeros  # noqa: E402
 
@@ -94,6 +97,28 @@ class Utilidades(unittest.TestCase):
         self.assertEqual(fechas.iloc[0], pd.Timestamp("2026-04-17"))
         self.assertEqual(fechas.iloc[1], pd.Timestamp("2026-12-30"))
         self.assertTrue(pd.isna(fechas.iloc[2]))
+
+
+class BodegaEntrega(unittest.TestCase):
+
+    def tearDown(self):
+        config.ENTREGA_EN_BODEGA_OP = True
+
+    def test_usa_la_bodega_de_la_op(self):
+        self.assertEqual(cargues_api.bodega_entrega(2), "020")    # PT KOS
+        self.assertEqual(cargues_api.bodega_entrega(5), "026")    # Planta
+        self.assertEqual(cargues_api.bodega_entrega(17), "018")   # Exportaciones
+        self.assertEqual(cargues_api.bodega_entrega(26), "025")   # KOS Express
+        self.assertEqual(cargues_api.bodega_entrega(2.0), "020")  # pandas puede traerla como float
+
+    def test_bodega_desconocida_o_vacia_va_a_planta(self):
+        self.assertEqual(cargues_api.bodega_entrega(99), "026")
+        self.assertEqual(cargues_api.bodega_entrega(None), "026")
+        self.assertEqual(cargues_api.bodega_entrega(float("nan")), "026")
+
+    def test_interruptor_para_volver_a_planta(self):
+        config.ENTREGA_EN_BODEGA_OP = False
+        self.assertEqual(cargues_api.bodega_entrega(2), "026")
 
 
 if __name__ == "__main__":

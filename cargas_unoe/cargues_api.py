@@ -85,6 +85,23 @@ def _texto(valor):
     return "" if pd.isna(valor) else str(valor).strip()
 
 
+def bodega_entrega(rowid_bodega_op):
+    """Código de la bodega donde se entrega la producción: la de la línea de la OP.
+
+    Si la OP no trae bodega, la bodega no está en config.BODEGAS o ENTREGA_EN_BODEGA_OP=0, se usa planta (026).
+    """
+    if not config.ENTREGA_EN_BODEGA_OP:
+        return config.BODEGA_PLANTA
+    try:
+        codigo = config.BODEGAS.get(int(rowid_bodega_op))
+    except (TypeError, ValueError):
+        codigo = None
+    if codigo is None:
+        logging.warning("Bodega de la OP desconocida (%s); se entrega en %s", rowid_bodega_op, config.BODEGA_PLANTA)
+        return config.BODEGA_PLANTA
+    return codigo
+
+
 def _detalle_error(response):
     try:
         return str(response.json()["detalle"][0]["f_detalle"])
@@ -163,7 +180,7 @@ def _enviar_pendientes():
                         "f470_codigo_barras": "",
                         "f470_id_ext1_detalle": str(ext1),
                         "f470_id_ext2_detalle": str(ext2),
-                        "f470_id_bodega": config.BODEGA_PLANTA,
+                        "f470_id_bodega": bodega_entrega(op["bodega"]),
                         "f470_id_lote": str(lote),
                         "f470_cant_base_entrega": cantidad_siesa(cantidad_carga)
                     }
@@ -190,7 +207,8 @@ def _enviar_pendientes():
         if response.status_code == 200:
             try:
                 _marcar(row["id"], ENVIADO)
-                logging.info("Registro %s enviado a SIESA.", row["id"])
+                logging.info("Registro %s enviado a SIESA (bodega %s).", row["id"],
+                             payload["Movimientos"][0]["f470_id_bodega"])
             except Exception:
                 logging.critical("ATENCIÓN: SIESA recibió el registro %s pero no se pudo marcar como enviado. "
                                  "Márquelo con registro_siesa = 1 para no duplicarlo.", row["id"], exc_info=True)
