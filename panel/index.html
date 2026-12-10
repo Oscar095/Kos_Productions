@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Panel SIESA · Kos Productions</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23257de0'/%3E%3Cpath d='M4 11V5h2v6zm3 0V8h2v3zm3 0V3h2v8z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="panel.css?v=2">
+  <link rel="stylesheet" href="panel.css?v=3">
 </head>
 <body>
   <header class="barra">
@@ -17,6 +17,7 @@
       <a href="#resumen" data-vista="resumen">Resumen</a>
       <a href="#problemas" data-vista="problemas">Problemas <span class="contador" id="contador-problemas" hidden></span></a>
       <a href="#cargues" data-vista="cargues">Cargues realizados</a>
+      <a href="#pt" data-vista="pt">Producto terminado</a>
     </nav>
     <div class="acciones-barra">
       <span class="actualizado" id="actualizado" aria-live="polite"></span>
@@ -62,7 +63,7 @@
         <header class="tarjeta-cabeza">
           <div>
             <h2>Registros por día</h2>
-            <p class="sub">Últimos 14 días, por fecha de producción</p>
+            <p class="sub">Últimos 14 días, por fecha de producción. Sin Formación: su producto terminado entra con la pistola (EPT).</p>
           </div>
           <button type="button" class="boton-texto" data-alternar-tabla="dias">Ver tabla</button>
         </header>
@@ -136,8 +137,15 @@
       <div class="filtros">
         <label>Desde <input type="date" id="f-car-desde"></label>
         <label>Hasta <input type="date" id="f-car-hasta"></label>
+        <label>Documento
+          <select id="f-car-documento">
+            <option value="">EPP y EPT</option>
+            <option value="EPP">EPP · producción en proceso</option>
+            <option value="EPT">EPT · producto terminado</option>
+          </select>
+        </label>
         <label class="buscar">Buscar
-          <input type="search" id="f-car-texto" placeholder="OP, lote, máquina, operario o Id">
+          <input type="search" id="f-car-texto" placeholder="OP, producto, lote, máquina, operario o Id">
         </label>
         <button type="button" class="boton secundario" id="btn-exportar">Exportar CSV</button>
       </div>
@@ -148,11 +156,12 @@
           <table class="tabla" id="tabla-cargues">
             <thead>
               <tr>
+                <th>Doc.</th>
                 <th>Id</th>
-                <th>Fecha producción</th>
+                <th>Fecha</th>
                 <th>OP</th>
-                <th>Máquina · operario</th>
-                <th>Tipo</th>
+                <th>Producto</th>
+                <th>Origen</th>
                 <th class="num">Cantidad</th>
                 <th class="num">Kg</th>
                 <th>Lote</th>
@@ -164,6 +173,60 @@
           </table>
         </div>
         <p class="vacio" id="vacio-cargues" hidden>No hay cargues en este rango.</p>
+      </article>
+    </section>
+
+    <!-- ============================================================ PRODUCTO TERMINADO (pistola) -->
+    <section id="vista-pt" class="vista" hidden>
+      <p class="aviso-fijo" id="pt-bloqueado" role="status" hidden>
+        Para registrar cargues hay que configurar <b>PT_API_KEY</b> en Azure (App Settings). Mientras tanto la pestaña solo consulta.
+      </p>
+
+      <article class="tarjeta" aria-labelledby="pt-titulo">
+        <header class="tarjeta-cabeza">
+          <div>
+            <h2 id="pt-titulo">Nuevo cargue de producto terminado</h2>
+            <p class="sub">Entrega EPT a SIESA en la bodega de la OP (020 nacionales, 018 internacionales).</p>
+          </div>
+        </header>
+        <form id="pt-form" class="form-pt" autocomplete="off" novalidate>
+          <label class="campo" for="pt-codigo">Código SIESA <span class="sub">lea la etiqueta con la pistola</span></label>
+          <input id="pt-codigo" type="text" class="campo-grande" maxlength="120" spellcheck="false">
+
+          <div id="pt-op" class="op-pt" hidden aria-live="polite"></div>
+
+          <div class="fila-cajas">
+            <div>
+              <label class="campo" for="pt-cajas">Número de cajas</label>
+              <input id="pt-cajas" type="number" class="campo-grande" min="1" max="9999" step="1" inputmode="numeric">
+            </div>
+            <p id="pt-total" class="total-pt" aria-live="polite"></p>
+          </div>
+
+          <button type="submit" class="boton boton-grande" id="pt-cargar">Generar cargue</button>
+          <p id="pt-mensaje" class="mensaje-pt" role="status" hidden></p>
+        </form>
+      </article>
+
+      <article class="tarjeta tarjeta-tabla" aria-labelledby="pt-titulo-lista">
+        <p class="resumen-tabla"><b id="pt-titulo-lista">Últimas 30 cargas</b> · se actualiza sola; un cargue con error se reintenta desde su fila.</p>
+        <div class="contenedor-tabla">
+          <table class="tabla" id="pt-tabla">
+            <thead>
+              <tr>
+                <th>Hora</th>
+                <th>OP</th>
+                <th>Producto</th>
+                <th class="num">Cantidad</th>
+                <th>Estado</th>
+                <th>Detalle</th>
+                <th><span class="oculto">Acción</span></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="vacio" id="pt-vacio" hidden>Todavía no hay cargues.</p>
       </article>
     </section>
   </main>
@@ -186,7 +249,7 @@
   <dialog id="dialogo-config">
     <form method="dialog" id="form-config">
       <h2>Acceso al panel</h2>
-      <p class="sub" id="config-mensaje">La clave es el valor de API_KEY configurado en Azure. Se guarda solo en este navegador.</p>
+      <p class="sub" id="config-mensaje">La clave es el valor de API_KEY configurado en Azure (en las estaciones de la pistola, PT_API_KEY). Se guarda solo en este navegador.</p>
       <label>Clave de acceso (API key)
         <input type="password" id="config-clave" autocomplete="off">
       </label>
@@ -212,9 +275,22 @@
     </form>
   </dialog>
 
+  <!-- Avisos antes de cargar o reintentar producto terminado: Cancelar va primero y enfocado,
+       para que un Enter de la pistola nunca confirme -->
+  <dialog id="dialogo-avisos">
+    <form method="dialog">
+      <h2 id="avisos-titulo">Revise antes de cargar</h2>
+      <ul id="avisos-lista" class="avisos-lista"></ul>
+      <div class="dialogo-botones">
+        <button type="submit" class="boton" value="no" autofocus>Cancelar</button>
+        <button type="submit" class="boton secundario" value="si" id="avisos-si">Cargar de todas formas</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <div class="avisos" id="avisos" aria-live="polite"></div>
 
-  <script src="panel.js?v=2"></script>
+  <script src="panel.js?v=3"></script>
 </body>
 </html>

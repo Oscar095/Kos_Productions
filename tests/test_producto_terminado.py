@@ -292,13 +292,23 @@ class RutasDeLaApp(unittest.TestCase):
                 self.assertEqual(self.llamar("POST", "/pt/api/cargas", {"codigo": CODIGO, "cajas": cajas},
                                              clave="estacion")[0], 422)
 
-    def test_la_pagina_se_sirve_sin_clave_y_sin_cache(self):
-        estado, cabeceras, cuerpo = self.llamar("GET", "/pt/")
+    def test_pt_es_una_pestana_del_panel(self):
+        for ruta in ("/pt", "/pt/"):
+            estado, cabeceras, _ = self.llamar("GET", ruta)
+            self.assertEqual((estado, cabeceras.get(b"location")), (307, b"/panel/#pt"))
+        estado, cabeceras, cuerpo = self.llamar("GET", "/panel/")
         self.assertEqual(estado, 200)
-        self.assertIn("Cargue de producto terminado".encode(), cuerpo)
+        self.assertIn('data-vista="pt"'.encode(), cuerpo)
+        self.assertIn(b'id="pt-codigo"', cuerpo)
         self.assertEqual(cabeceras.get(b"cache-control"), b"no-cache")
-        self.assertEqual(self.llamar("GET", "/pt/pt.js")[0], 200)
-        self.assertEqual(self.llamar("GET", "/pt")[0], 307)
+
+    def test_acceso_dice_si_la_clave_abre_el_panel(self):
+        _, _, cuerpo = self.llamar("GET", "/pt/api/acceso", clave="estacion")
+        self.assertEqual(json.loads(cuerpo), {"panel": False, "registrar": True})
+        _, _, cuerpo = self.llamar("GET", "/pt/api/acceso", clave="general")
+        self.assertEqual(json.loads(cuerpo), {"panel": True, "registrar": True})
+        _, _, cuerpo = self.llamar("GET", "/pt/api/acceso", claves=(None, None))
+        self.assertEqual(json.loads(cuerpo), {"panel": True, "registrar": False})
 
 
 if __name__ == "__main__":

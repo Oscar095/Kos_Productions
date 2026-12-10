@@ -33,7 +33,6 @@ HORA_COLOMBIA = timezone(timedelta(hours=-5))
 PROCESOS = ("cargar-siesa", "actualizar-consultas", "actualizar-bodega019")
 VENTANA_PROBLEMAS_DIAS = 60  # Igual que cargar-siesa: solo reintenta registros de los últimos 2 meses
 CARPETA_PANEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel")
-CARPETA_PT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pt")
 
 
 def verificar_api_key(x_api_key: str | None = Header(default=None)):
@@ -111,6 +110,15 @@ def _select_registros(columnas_extra="", cruce_extra=""):
 # Registros que no salieron: rechazados (3), en revisión (4) o pendientes con un motivo anotado (0)
 _ES_PROBLEMA = ("(rp.registro_siesa IN (3, 4) OR "
                 "(rp.registro_siesa = 0 AND ISNULL(DATALENGTH(rp.resultado_siesa), 0) > 0))")
+
+_CRUCE_CENTRO = """
+        LEFT JOIN maquinas m ON rp.maquina = m.Id
+        LEFT JOIN centro_costos cc ON m.centro_costos_id = cc.Id"""
+
+# Formación (IN1430K.ex) no sale por cargar-siesa: AppSheet crea esos registros ya en 1 y su producto terminado
+# entra con la pistola como EPT (cargas_pt). No cuentan como enviados.
+_SALE_POR_EPP = f"ISNULL(CAST(cc.tipo_inv AS nvarchar(30)), '') <> '{producto_terminado.TIPO_INV_PT}'"
+_MARCA_MANUAL = "Marcado como enviado manualmente"
 
 
 def _registro_json(fila):
@@ -191,7 +199,7 @@ def resumen(dias: int = Query(14, ge=7, le=90, description="Días del gráfico d
     desde_problemas = hoy - timedelta(days=VENTANA_PROBLEMAS_DIAS)
     with engine.connect() as conn:
         tablas = _tablas(conn)
-        c = conn.execute(text("""
+        c = conn.execute(text(f"""
             SELECT
                 SUM(CASE WHEN rp.fecha >= :hoy AND rp.registro_siesa = 1 THEN 1 ELSE 0 END) enviados_hoy,
                 SUM(CASE WHEN rp.fecha >= :hoy THEN 1 ELSE 0 END) registrados_hoy,
@@ -201,17 +209,17 @@ def resumen(dias: int = Query(14, ge=7, le=90, description="Días del gráfico d
                          THEN 1 ELSE 0 END) retenidos,
                 SUM(CASE WHEN rp.registro_siesa = 3 THEN 1 ELSE 0 END) con_error,
                 SUM(CASE WHEN rp.registro_siesa = 4 THEN 1 ELSE 0 END) requieren_revision
-            FROM registro_produccion rp
-            WHERE rp.fecha >= :desde"""), {"hoy": hoy, "desde": desde_problemas}).mappings().one()
+            FROM registro_produccion rp{_CRUCE_CENTRO}
+            WHERE rp.fecha >= :desde AND {_SALE_POR_EPP}"""), {"hoy": hoy, "desde": desde_problemas}).mappings().one()
 
-        dias_filas = conn.execute(text("""
-            SELECT CAST(fecha AS date) dia,
-                   SUM(CASE WHEN registro_siesa = 1 THEN 1 ELSE 0 END) enviados,
-                   SUM(CASE WHEN registro_siesa IN (3, 4) THEN 1 ELSE 0 END) con_problema,
-                   SUM(CASE WHEN registro_siesa = 0 THEN 1 ELSE 0 END) pendientes
-            FROM registro_produccion
-            WHERE fecha >= :desde
-            GROUP BY CAST(fecha AS date)"""), {"desde": desde_grafico}).mappings().all()
+        dias_filas = conn.execute(text(f"""
+            SELECT CAST(rp.fecha AS date) dia,
+                   SUM(CASE WHEN rp.registro_siesa = 1 THEN 1 ELSE 0 END) enviados,
+                   SUM(CASE WHEN rp.registro_siesa IN (3, 4) THEN 1 ELSE 0 END) con_problema,
+                   SUM(CASE WHEN rp.registro_siesa = 0 THEN 1 ELSE 0 END) pendientes
+            FROM registro_produccion rp{_CRUCE_CENTRO}
+            WHERE rp.fecha >= :desde AND {_SALE_POR_EPP}
+            GROUP BY CAST(rp.fecha AS date)"""), {"desde": desde_grafico}).mappings().all()
 
         motivos = conn.execute(text(f"""
             SELECT rp.registro_siesa estado, CAST(rp.resultado_siesa AS nvarchar(1000)) resultado, COUNT(*) n
@@ -259,10 +267,20 @@ def listar_problemas(dias: int = Query(VENTANA_PROBLEMAS_DIAS, ge=1, le=365, des
     return {"total": len(registros), "registros": registros, "tipos": problemas.tipos()}
 
 
+def _medianoche_utc(dia):
+    """00:00 de ese día en Colombia, expresado en UTC (como se guarda cargas_pt.fecha)."""
+    return datetime(dia.year, dia.month, dia.day) + timedelta(hours=5)
+
+
 @api.get("/cargues")
-def listar_cargues(desde: date | None = Query(None, description="Fecha de producción inicial (por defecto hace 7 días)"),
-                   hasta: date | None = Query(None, description="Fecha de producción final (por defecto hoy)")):
-    """Registros enviados a SIESA, con la fecha de envío y la bodega cuando están en el historial."""
+def listar_cargues(desde: date | None = Query(None, description="Fecha inicial (por defecto hace 7 días)"),
+                   hasta: date | None = Query(None, description="Fecha final (por defecto hoy)")):
+    """Cargues que salieron a SIESA.
+
+    - EPP: registros de producción enviados por cargar-siesa (impresión y troquelado), por fecha de producción.
+      Formación no va: su producto terminado entra con la pistola.
+    - EPT: cargues de producto terminado con la pistola (cargas_pt), por fecha de cargue.
+    """
     hasta = hasta or _hoy_colombia()
     desde = desde or hasta - timedelta(days=6)
     if desde > hasta:
@@ -272,25 +290,53 @@ def listar_cargues(desde: date | None = Query(None, description="Fecha de produc
 
     with engine.connect() as conn:
         con_historial = _hay_historial(conn)
+        columnas = ", o.producto"
+        cruce = """
+        OUTER APPLY (SELECT TOP 1 CAST(x.item AS nvarchar(200)) producto FROM op_numeros x
+                     WHERE x.docto = rp.numero_op AND CAST(x.tipo_inv AS nvarchar(50)) = CAST(cc.tipo_inv AS nvarchar(50))
+                           AND RTRIM(CAST(x.und_medida AS nvarchar(20))) = RTRIM(CAST(cc.und AS nvarchar(20)))) o"""
         if con_historial:  # Último envío exitoso de cada registro
-            consulta = _select_registros(
-                ", h.fecha fecha_envio, h.bodega, h.cantidad cantidad_enviada", """
-        OUTER APPLY (SELECT TOP 1 l.fecha, l.bodega, l.cantidad FROM registro_siesa_log l
-                     WHERE l.registro_id = rp.Id AND l.estado = 1 ORDER BY l.fecha DESC) h""")
-        else:
-            consulta = _select_registros()
-        filas = conn.execute(text(f"""{consulta}
-            WHERE rp.registro_siesa = 1 AND rp.fecha >= :desde AND rp.fecha < :hasta
-            ORDER BY rp.fecha DESC"""), {"desde": desde, "hasta": hasta + timedelta(days=1)}).mappings().all()
+            columnas += ", h.fecha fecha_envio, h.bodega"
+            cruce += """
+        OUTER APPLY (SELECT TOP 1 l.fecha, l.bodega FROM registro_siesa_log l
+                     WHERE l.registro_id = rp.Id AND l.estado = 1 ORDER BY l.fecha DESC) h"""
+        epp = conn.execute(text(f"""{_select_registros(columnas, cruce)}
+            WHERE rp.registro_siesa = 1 AND rp.fecha >= :desde AND rp.fecha < :hasta AND {_SALE_POR_EPP}"""),
+                           {"desde": desde, "hasta": hasta + timedelta(days=1)}).mappings().all()
+
+        ept = conn.execute(text("""
+            SELECT c.Id id, c.fecha, c.documento docto, c.cantidad, CAST(c.codigo_raw AS nvarchar(50)) codigo_raw,
+                   o.item, o.marca
+            FROM cargas_pt c
+                OUTER APPLY (SELECT TOP 1 CAST(x.item AS nvarchar(200)) item, CAST(x.marca AS nvarchar(200)) marca
+                             FROM op_numeros x
+                             WHERE x.docto = c.documento AND CAST(x.tipo_inv AS nvarchar(50)) = :tipo) o
+            WHERE c.estado = 1 AND c.fecha >= :desde AND c.fecha < :hasta"""),
+                           {"desde": _medianoche_utc(desde), "hasta": _medianoche_utc(hasta + timedelta(days=1)),
+                            "tipo": producto_terminado.TIPO_INV_PT}).mappings().all()
 
     registros = []
-    for f in filas:
+    for f in epp:
         r = _registro_json(f)
-        if "fecha_envio" in r:
-            r["fecha_envio"] = _utc_a_colombia(r["fecha_envio"])
+        r["documento"] = "EPP"
+        r["fecha_envio"] = _utc_a_colombia(r.get("fecha_envio"))
+        r["manual"] = (r.get("resultado") or "").startswith(_MARCA_MANUAL)
         registros.append(r)
-    return {"desde": desde, "hasta": hasta, "total": len(registros), "con_historial": con_historial,
-            "registros": registros}
+    for f in ept:
+        try:
+            _, bodega, lote = producto_terminado.datos_codigo_raw(f["codigo_raw"])
+        except ValueError:
+            bodega = lote = None
+        fecha = _utc_a_colombia(f["fecha"])
+        producto = " · ".join(t for t in ((f["item"] or "").strip(), (f["marca"] or "").strip()) if t)
+        registros.append({"documento": "EPT", "id": f["id"], "fecha": fecha, "docto": f["docto"],
+                          "producto": producto or None, "maquina": None, "operario": None,
+                          "tipo_inv": producto_terminado.TIPO_INV_PT, "und": "UND", "cantidad": f["cantidad"],
+                          "kg_lote": None, "lote": lote or None, "bodega": bodega, "fecha_envio": fecha,
+                          "manual": False})
+    registros.sort(key=lambda r: r["fecha"] or datetime.min.replace(tzinfo=HORA_COLOMBIA), reverse=True)
+    return {"desde": desde, "hasta": hasta, "total": len(registros), "por_documento": {"EPP": len(epp), "EPT": len(ept)},
+            "con_historial": con_historial, "registros": registros}
 
 
 @api.get("/registros/{id_registro}")
@@ -390,8 +436,7 @@ def accion_registros(cuerpo: AccionRegistros, background_tasks: BackgroundTasks)
 
 
 app.include_router(api)
-# Cargue de producto terminado con pistola (pantalla /pt/); va antes del montaje de /pt para que /pt/api no
-# lo atiendan los archivos estáticos
+# Cargue de producto terminado con pistola (pestaña "Producto terminado" del panel)
 app.include_router(producto_terminado.router, prefix="/pt/api", dependencies=[Depends(verificar_clave_pt)])
 
 
@@ -412,12 +457,13 @@ def inicio():
 
 
 @app.get("/pt", include_in_schema=False)
+@app.get("/pt/", include_in_schema=False)
 def inicio_pt():
-    return RedirectResponse("/pt/")
+    """El cargue de producto terminado es una pestaña del panel."""
+    return RedirectResponse("/panel/#pt")
 
 
 app.mount("/panel", _ArchivosPanel(directory=CARPETA_PANEL, html=True), name="panel")
-app.mount("/pt", _ArchivosPanel(directory=CARPETA_PT, html=True), name="pt")
 
 
 if __name__ == "__main__":

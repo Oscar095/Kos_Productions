@@ -296,3 +296,45 @@ dialog p { margin: 0; }
   main { padding: 16px; }
   .barra-seleccion { top: 100px; }
 }
+
+/* ------------------------------------------------------------ cargues realizados: documento */
+.doc { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; padding: 2px 6px; border-radius: 6px; background: var(--superficie-2); color: var(--tinta-2); white-space: nowrap; }
+.tabla tbody tr.sin-detalle { cursor: default; }
+
+/* ------------------------------------------------------------ producto terminado (pistola) */
+.oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.aviso-fijo {
+  margin: 0; padding: 10px 14px; border-radius: 10px;
+  border: 1px solid var(--alerta); background: color-mix(in srgb, var(--alerta) 12%, var(--superficie));
+}
+.form-pt { display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
+.form-pt .campo { font-weight: 500; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+input[type="number"] { background: var(--superficie); border: 1px solid var(--eje); border-radius: 8px; padding: 7px 10px; min-height: 36px; }
+.campo-grande { font-size: 20px; min-height: 52px; width: 100%; padding: 8px 12px; font-variant-numeric: tabular-nums; }
+.fila-cajas { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 6px 16px; align-items: end; }
+.fila-cajas .campo { margin-bottom: 4px; }
+.total-pt { margin: 0 0 14px; color: var(--tinta-2); }
+.total-pt b { color: var(--tinta); font-size: 20px; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) { .fila-cajas { grid-template-columns: 1fr; } .total-pt { margin: 0; } }
+.boton-grande { font-size: 16px; padding: 12px 20px; min-height: 48px; }
+
+.op-pt { border: 1px solid var(--borde); border-radius: 10px; padding: 10px 14px; background: var(--superficie-2); }
+.op-pt .op-titulo { font-weight: 600; font-size: 15px; }
+.op-pt .op-datos { color: var(--tinta-2); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.op-pt .op-datos b { color: var(--tinta); font-weight: 600; font-variant-numeric: tabular-nums; }
+.op-pt.buscando { color: var(--tinta-2); }
+.op-pt.error { border-color: var(--critico); background: color-mix(in srgb, var(--critico) 8%, var(--superficie)); }
+.op-pt .estado { white-space: normal; align-items: flex-start; }
+
+.mensaje-pt { margin: 0; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--borde); display: flex; gap: 8px; align-items: flex-start; }
+.mensaje-pt.bien { border-color: var(--bien); background: color-mix(in srgb, var(--bien) 8%, var(--superficie)); }
+.mensaje-pt.critico { border-color: var(--critico); background: color-mix(in srgb, var(--critico) 8%, var(--superficie)); }
+.mensaje-pt .icono-estado { margin-top: 2px; }
+
+.icono-estado.girando { background: none; border: 2px solid var(--alerta); border-right-color: transparent; animation: girar 0.8s linear infinite; }
+#pt-tabla tbody tr { cursor: default; }
+#pt-tabla .detalle { color: var(--tinta-2); font-size: 12px; max-width: 360px; overflow-wrap: anywhere; }
+#pt-tabla tr.con-error td { background: color-mix(in srgb, var(--critico) 6%, var(--superficie)); }
+#pt-tabla tr.nuevo td { animation: resaltar 2.5s ease-out; }
+@keyframes resaltar { from { background: color-mix(in srgb, var(--acento) 18%, var(--superficie)); } }
+.avisos-lista { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }

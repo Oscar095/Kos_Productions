@@ -47,6 +47,16 @@ const estado = {
   filtroPendiente: null,
   lanzados: {},       // procesos lanzados desde el panel: {id: {inicio, visto}}
   sondeo: null,
+  soloPt: false,      // la clave de este navegador es de estación (PT_API_KEY): solo la pestaña de producto terminado
+  pt: {
+    op: null,         // OP leída: {codigo, op, por_caja, item, marca, bodega, pendiente, ...}
+    consulta: 0,      // descarta respuestas viejas de /pt/api/codigo
+    enCurso: null,    // consulta en vuelo: {codigo, promesa}
+    enviando: false,
+    resaltar: null,   // cargue recién creado (se resalta una vez)
+    temporizador: null,
+    registrar: null,  // false si Azure no tiene clave configurada (no se pueden registrar cargues)
+  },
 };
 
 // ================================================================ utilidades
@@ -119,23 +129,42 @@ function aviso(texto, error = false) {
 
 class NoAutorizado extends Error {}
 
+// 409 con avisos (doble lectura, supera lo pendiente...): hay que confirmar para seguir
+class ConAvisos extends Error {
+  constructor(detalle) {
+    super(detalle.mensaje || "Revise antes de continuar.");
+    this.avisos = detalle.avisos || [];
+  }
+}
+
+function textoDetalle(detalle, status) {
+  if (typeof detalle === "string") return detalle;
+  if (Array.isArray(detalle)) return "Revise los datos: " + detalle.map((e) => e.msg).join("; ");
+  if (detalle && detalle.mensaje) return detalle.mensaje;
+  return `Error ${status} del servidor.`;
+}
+
 async function api(ruta, opciones = {}) {
   const cabeceras = { Accept: "application/json" };
   if (opciones.body) cabeceras["Content-Type"] = "application/json";
   const clave = localStorage.getItem(CLAVE_API);
   if (clave) cabeceras["X-API-Key"] = clave;
 
-  const r = await fetch(ruta, { ...opciones, headers: cabeceras });
+  let r;
+  try {
+    r = await fetch(ruta, { ...opciones, headers: cabeceras, cache: "no-store" });
+  } catch {
+    throw new Error("Sin conexión con el servidor. Revise la red e intente de nuevo.");
+  }
   if (r.status === 401) {
     abrirConfig("La clave no es válida o falta. Escríbela para continuar.");
     throw new NoAutorizado("Clave no válida");
   }
-  if (!r.ok) {
-    let detalle = "";
-    try { detalle = (await r.json()).detail; } catch { /* sin cuerpo JSON */ }
-    throw new Error(`Error ${r.status}${detalle ? ": " + (typeof detalle === "string" ? detalle : JSON.stringify(detalle)) : ""}`);
-  }
-  return r.json();
+  let cuerpo = null;
+  try { cuerpo = await r.json(); } catch { /* sin cuerpo JSON */ }
+  if (r.status === 409 && cuerpo && cuerpo.detail && Array.isArray(cuerpo.detail.avisos)) throw new ConAvisos(cuerpo.detail);
+  if (!r.ok) throw new Error(textoDetalle(cuerpo && cuerpo.detail, r.status));
+  return cuerpo;
 }
 
 function avisarError(e) {
@@ -146,14 +175,17 @@ function avisarError(e) {
 
 // ================================================================ navegación
 
-const VISTAS = ["resumen", "problemas", "cargues"];
+const VISTAS = ["resumen", "problemas", "cargues", "pt"];
 
 function irAVista() {
   const pedida = location.hash.slice(1);
-  mostrarVista(VISTAS.includes(pedida) ? pedida : "resumen");
+  let vista = VISTAS.includes(pedida) ? pedida : "resumen";
+  if (estado.soloPt) vista = "pt";       // clave de estación: solo producto terminado
+  mostrarVista(vista);
 }
 
 function mostrarVista(vista) {
+  if (vista !== "pt") clearTimeout(estado.pt.temporizador);
   estado.vista = vista;
   for (const v of VISTAS) $(`vista-${v}`).hidden = v !== vista;
   for (const a of document.querySelectorAll(".pestanas a")) {
@@ -170,6 +202,7 @@ async function cargarVista() {
   try {
     if (estado.vista === "resumen") await cargarResumen();
     else if (estado.vista === "problemas") await cargarProblemas();
+    else if (estado.vista === "pt") await cargarPt();
     else await cargarCargues();
     $("actualizado").textContent = `Actualizado ${fmtHora.format(new Date())}`;
   } catch (e) {
@@ -205,8 +238,8 @@ function pintarIndicadores(ind) {
   const tarjetas = [
     {
       etiqueta: "Enviados hoy", valor: ind.enviados_hoy, icono: ["bien", "✓"],
-      nota: `de ${fmtNum.format(ind.registrados_hoy)} registrados hoy`,
-      ir: () => { estado.filtroPendiente = { cargues: hoyBogota() }; location.hash = "#cargues"; },
+      nota: `de ${fmtNum.format(ind.registrados_hoy)} registrados hoy (EPP, sin Formación)`,
+      ir: () => { estado.filtroPendiente = { cargues: { dia: hoyBogota(), documento: "EPP" } }; location.hash = "#cargues"; },
     },
     {
       etiqueta: "En cola", valor: ind.en_cola, icono: ["neutro", "→"],
@@ -537,7 +570,7 @@ async function cargarProblemas() {
 }
 
 function textoBuscable(r) {
-  return [r.id, r.docto, r.lote, r.maquina, r.operario, r.tipo_inv, r.resultado].join(" ").toLowerCase();
+  return [r.id, r.docto, r.lote, r.maquina, r.operario, r.tipo_inv, r.producto, r.resultado].join(" ").toLowerCase();
 }
 
 function problemasFiltrados() {
@@ -738,7 +771,11 @@ async function cargarCargues() {
   const pedido = estado.filtroPendiente?.cargues;
   estado.filtroPendiente = null;
   const hoy = hoyBogota();
-  if (pedido) { $("f-car-desde").value = pedido; $("f-car-hasta").value = pedido; }
+  if (pedido) {
+    $("f-car-desde").value = pedido.dia;
+    $("f-car-hasta").value = pedido.dia;
+    $("f-car-documento").value = pedido.documento || "";
+  }
   if (!$("f-car-hasta").value) $("f-car-hasta").value = hoy;
   if (!$("f-car-desde").value) $("f-car-desde").value = sumarDias($("f-car-hasta").value, -6);
 
@@ -749,29 +786,48 @@ async function cargarCargues() {
 
 function carguesFiltrados() {
   if (!estado.cargues) return [];
+  const documento = $("f-car-documento").value;
   const texto = $("f-car-texto").value.trim().toLowerCase();
-  return estado.cargues.registros.filter((r) => !texto || textoBuscable(r).includes(texto));
+  return estado.cargues.registros.filter((r) =>
+    (!documento || r.documento === documento) && (!texto || textoBuscable(r).includes(texto)));
+}
+
+function envioTexto(r) {
+  if (r.manual) return "Marcado a mano";
+  return r.fecha_envio ? fechaHora(r.fecha_envio) : "—";
 }
 
 function pintarCargues() {
   const filas = carguesFiltrados();
   const c = estado.cargues;
-  let resumen = `${fmtNum.format(filas.length)} registros enviados con fecha de producción entre ${diaCorto(c.desde)} y ${diaCorto(c.hasta)}.`;
-  if (filas.length !== c.total) resumen += ` (${fmtNum.format(c.total)} sin el filtro de búsqueda)`;
-  if (filas.some((r) => !r.fecha_envio)) resumen += " Los envíos anteriores al historial no tienen fecha de envío ni bodega.";
+  const epp = filas.filter((r) => r.documento === "EPP").length;
+  const ept = filas.length - epp;
+  let resumen = `${fmtNum.format(filas.length)} cargues enviados a SIESA entre ${diaCorto(c.desde)} y ${diaCorto(c.hasta)}: ` +
+    `${fmtNum.format(epp)} EPP de producción (por fecha de producción) y ${fmtNum.format(ept)} EPT de producto terminado (por fecha de cargue).`;
+  if (filas.length !== c.total) resumen += ` ${fmtNum.format(c.total)} sin filtros.`;
+  if (filas.some((r) => r.documento === "EPP" && !r.fecha_envio && !r.manual)) {
+    resumen += " Los EPP anteriores al historial (10-dic) no tienen hora de envío ni bodega.";
+  }
   $("resumen-cargues").textContent = resumen;
 
-  $("tabla-cargues").tBodies[0].replaceChildren(...filas.map((r) => el("tr", { onclick: () => abrirDetalle(r.id) },
-    el("td", { class: "num", text: r.id }),
-    el("td", { text: fechaHora(r.fecha), style: "white-space:nowrap" }),
-    el("td", { text: r.docto }),
-    el("td", {}, el("div", { text: r.maquina || "—" }), el("div", { class: "apagado", text: r.operario || "" })),
-    el("td", { text: [r.tipo_inv, r.und].filter(Boolean).join(" · ") || "—" }),
-    el("td", { class: "num", text: num(r.cantidad) }),
-    el("td", { class: "num", text: num(r.kg_lote) }),
-    el("td", { text: r.lote || "—" }),
-    el("td", { class: r.fecha_envio ? null : "apagado", text: r.fecha_envio ? fechaHora(r.fecha_envio) : "—", style: "white-space:nowrap" }),
-    el("td", { class: r.bodega ? null : "apagado", text: r.bodega || "—" }))));
+  $("tabla-cargues").tBodies[0].replaceChildren(...filas.map((r) => {
+    const esEpp = r.documento === "EPP";
+    return el("tr", esEpp ? { onclick: () => abrirDetalle(r.id) } : { class: "sin-detalle" },
+      el("td", {}, el("span", { class: "doc", text: r.documento })),
+      el("td", { class: "num", text: r.id }),
+      el("td", { text: fechaHora(r.fecha), style: "white-space:nowrap" }),
+      el("td", { text: r.docto }),
+      el("td", {}, el("div", { text: r.producto || "—" }),
+        el("div", { class: "apagado", text: [r.tipo_inv, r.und].filter(Boolean).join(" · ") })),
+      el("td", {}, esEpp
+        ? [el("div", { text: r.maquina || "—" }), el("div", { class: "apagado", text: r.operario || "" })]
+        : el("span", { class: "apagado", text: "Pistola de PT" })),
+      el("td", { class: "num", text: num(r.cantidad) }),
+      el("td", { class: "num", text: num(r.kg_lote) }),
+      el("td", { text: r.lote || "—" }),
+      el("td", { class: r.fecha_envio ? null : "apagado", text: envioTexto(r), style: "white-space:nowrap" }),
+      el("td", { class: r.bodega ? null : "apagado", text: r.bodega || "—" }));
+  }));
   $("vacio-cargues").hidden = filas.length > 0;
 }
 
@@ -779,10 +835,12 @@ function exportarCargues() {
   const filas = carguesFiltrados();
   if (!filas.length) return aviso("No hay filas para exportar.");
   const columnas = [
-    ["Id", (r) => r.id], ["Fecha producción", (r) => fechaHora(r.fecha)], ["OP", (r) => r.docto],
-    ["Máquina", (r) => r.maquina], ["Operario", (r) => r.operario], ["Tipo inventario", (r) => r.tipo_inv],
-    ["Unidad", (r) => r.und], ["Cantidad", (r) => r.cantidad], ["Kg lote", (r) => r.kg_lote], ["Lote", (r) => r.lote],
-    ["Enviado a SIESA", (r) => (r.fecha_envio ? fechaHora(r.fecha_envio) : "")], ["Bodega", (r) => r.bodega],
+    ["Documento", (r) => r.documento], ["Id", (r) => r.id], ["Fecha", (r) => fechaHora(r.fecha)], ["OP", (r) => r.docto],
+    ["Producto", (r) => r.producto], ["Máquina", (r) => r.maquina], ["Operario", (r) => r.operario],
+    ["Tipo inventario", (r) => r.tipo_inv], ["Unidad", (r) => r.und], ["Cantidad", (r) => r.cantidad],
+    ["Kg lote", (r) => r.kg_lote], ["Lote", (r) => r.lote],
+    ["Enviado a SIESA", (r) => (r.manual ? "Marcado a mano" : r.fecha_envio ? fechaHora(r.fecha_envio) : "")],
+    ["Bodega", (r) => r.bodega],
   ];
   const celda = (v) => {
     let s = v == null ? "" : String(v);
@@ -798,6 +856,269 @@ function exportarCargues() {
   document.body.append(enlace);
   enlace.click();
   setTimeout(() => { URL.revokeObjectURL(enlace.href); enlace.remove(); }, 1000);
+}
+
+// ================================================================ producto terminado (pistola)
+// Leer la etiqueta (la pistola termina con Enter), escribir el número de cajas y Enter. Migrado de Proyecto-Banda.
+
+const PT_LIMITE = 30;
+const PT_SONDEO_RAPIDO_MS = 4000;    // mientras haya cargues enviándose
+const PT_SONDEO_LENTO_MS = 20000;
+const PT_ESTADOS = {
+  0: ["girando", ""],
+  1: ["bien", "✓"],
+  2: ["critico", "✕"],
+};
+const fmtClaveDia = new Intl.DateTimeFormat("en-CA", { timeZone: ZONA });
+
+function ptCuando(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return fmtClaveDia.format(d) === hoyBogota() ? fmtHora.format(d) : fechaHora(iso);
+}
+
+function ptMensaje(texto, tipo = "bien") {
+  const m = $("pt-mensaje");
+  m.className = `mensaje-pt ${tipo}`;
+  m.setAttribute("role", tipo === "critico" ? "alert" : "status");
+  const icono = tipo === "neutro" ? null : iconoEstado(...PT_ESTADOS[tipo === "critico" ? 2 : 1]);
+  m.replaceChildren(...[icono, el("span", { text: texto })].filter(Boolean));
+  m.hidden = false;
+}
+
+function ptConfirmarAvisos(titulo, avisos, textoSi) {
+  const dialogo = $("dialogo-avisos");
+  $("avisos-titulo").textContent = titulo;
+  $("avisos-lista").replaceChildren(...avisos.map((a) => el("li", { text: a.mensaje })));
+  $("avisos-si").textContent = textoSi;
+  dialogo.returnValue = "";
+  dialogo.showModal();
+  return new Promise((resolver) =>
+    dialogo.addEventListener("close", () => resolver(dialogo.returnValue === "si"), { once: true }));
+}
+
+function ptConsultarCodigo() {
+  const pt = estado.pt;
+  const codigo = $("pt-codigo").value.trim();
+  if (!codigo) {
+    pt.op = null;
+    ptPintarOp();
+    return Promise.resolve(null);
+  }
+  if (pt.op && pt.op.codigo === codigo) return Promise.resolve(pt.op);
+  if (pt.enCurso && pt.enCurso.codigo === codigo) return pt.enCurso.promesa;   // misma lectura en vuelo
+
+  const n = ++pt.consulta;
+  pt.op = null;
+  ptPintarOp({ buscando: true });
+  const promesa = (async () => {
+    try {
+      const d = await api(`/pt/api/codigo?valor=${encodeURIComponent(codigo)}`);
+      if (n !== pt.consulta) return null;          // llegó otra lectura mientras tanto
+      pt.op = { ...d, codigo };
+      ptPintarOp();
+      return pt.op;
+    } catch (e) {
+      if (n !== pt.consulta) return null;
+      pt.op = null;
+      ptPintarOp({ error: e.message });
+      return null;
+    } finally {
+      if (pt.enCurso && pt.enCurso.promesa === promesa) pt.enCurso = null;
+    }
+  })();
+  pt.enCurso = { codigo, promesa };
+  return promesa;
+}
+
+function ptPintarOp({ buscando = false, error = null } = {}) {
+  const caja = $("pt-op");
+  const op = estado.pt.op;
+  caja.className = "op-pt";
+  caja.replaceChildren();
+  if (buscando) {
+    caja.classList.add("buscando");
+    caja.append("Buscando la OP…");
+  } else if (error) {
+    caja.classList.add("error");
+    caja.append(el("span", { class: "estado" }, iconoEstado(...PT_ESTADOS[2]), el("span", { text: error })));
+  } else if (op) {
+    caja.append(
+      el("div", { class: "op-titulo" }, `OP ${op.op} · ${op.item || "Ítem sin nombre"}${op.marca ? " — " + op.marca : ""}`),
+      el("div", { class: "op-datos" },
+        el("span", {}, el("b", { text: num(op.por_caja) }), " por caja"),
+        el("span", {}, "Bodega ", el("b", { text: op.bodega })),
+        op.pendiente != null
+          ? el("span", {}, "Pendiente ", el("b", { text: num(op.pendiente) }), op.cantidad_op != null ? ` de ${num(op.cantidad_op)}` : "")
+          : null,
+        op.estado_op ? el("span", { text: `OP ${op.estado_op.toLowerCase()}` }) : null,
+        op.lote ? el("span", {}, "Lote ", el("b", { text: op.lote })) : null));
+  }
+  caja.hidden = !(buscando || error || op);
+  ptActualizarTotal();
+}
+
+function ptCajas() {
+  const v = Number($("pt-cajas").value);
+  return Number.isInteger(v) && v >= 1 && v <= 9999 ? v : null;
+}
+
+function ptActualizarTotal() {
+  const op = estado.pt.op;
+  const n = ptCajas();
+  const total = $("pt-total");
+  total.replaceChildren();
+  if (op && n) total.append(`${num(n)} × ${num(op.por_caja)} = `, el("b", { text: num(n * op.por_caja) }), " unidades");
+}
+
+function ptOlvidarOp() {
+  estado.pt.op = null;
+  estado.pt.enCurso = null;
+  estado.pt.consulta++;
+  ptPintarOp();
+}
+
+function ptLimpiar() {
+  $("pt-codigo").value = "";
+  $("pt-cajas").value = "";
+  ptOlvidarOp();
+  $("pt-codigo").focus();
+}
+
+async function ptCargar() {
+  const pt = estado.pt;
+  if (pt.enviando) return;           // un doble Enter no registra dos veces
+  pt.enviando = true;
+  const boton = $("pt-cargar");
+  boton.disabled = true;
+  try {
+    const op = await ptConsultarCodigo();
+    if (!op) {
+      $("pt-codigo").focus();
+      $("pt-codigo").select();
+      return;
+    }
+    const n = ptCajas();
+    if (!n) {
+      ptMensaje("Escriba el número de cajas (entre 1 y 9.999).", "critico");
+      $("pt-cajas").focus();
+      return;
+    }
+
+    boton.textContent = "Registrando…";
+    let confirmar = false;
+    for (;;) {
+      try {
+        const d = await api("/pt/api/cargas", {
+          method: "POST", body: JSON.stringify({ codigo: op.codigo, cajas: n, confirmar }),
+        });
+        pt.resaltar = d.id;
+        ptMensaje(`Cargue registrado: OP ${d.op}, ${num(d.cantidad)} unidades (${num(d.cajas)} cajas). ` +
+                  "Se está enviando a SIESA; el resultado aparece en la lista.");
+        ptLimpiar();
+        ptCargarLista();
+        return;
+      } catch (e) {
+        if (!(e instanceof ConAvisos) || confirmar) throw e;
+        if (await ptConfirmarAvisos("Revise antes de cargar", e.avisos, "Cargar de todas formas")) {
+          confirmar = true;
+          continue;
+        }
+        ptMensaje("No se registró el cargue.", "neutro");
+        $("pt-codigo").focus();
+        $("pt-codigo").select();
+        return;
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof NoAutorizado)) ptMensaje(e.message, "critico");
+  } finally {
+    pt.enviando = false;
+    boton.disabled = false;
+    boton.textContent = "Generar cargue";
+  }
+}
+
+async function ptReintentar(carga, boton) {
+  boton.disabled = true;
+  let confirmar = false;
+  try {
+    for (;;) {
+      try {
+        await api(`/pt/api/cargas/${carga.id}/reintentar`, { method: "POST", body: JSON.stringify({ confirmar }) });
+        ptMensaje(`Reintentando el cargue de la OP ${carga.op} (${num(carga.cantidad)} unidades).`);
+        break;
+      } catch (e) {
+        if (!(e instanceof ConAvisos) || confirmar) throw e;
+        if (!(await ptConfirmarAvisos(`Reintentar el cargue de la OP ${carga.op}`, e.avisos, "Reintentar de todas formas"))) break;
+        confirmar = true;
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof NoAutorizado)) ptMensaje(e.message, "critico");
+  } finally {
+    $("pt-codigo").focus();   // que la próxima lectura de la pistola no caiga en el botón
+    ptCargarLista();
+  }
+}
+
+function ptFila(c) {
+  const icono = c.sin_respuesta ? ["serio", "!"] : (PT_ESTADOS[c.estado] || ["serio", "?"]);
+  const reintentable = c.estado === 2 || c.sin_respuesta;
+  const clases = [c.estado === 2 ? "con-error" : "", c.id === estado.pt.resaltar ? "nuevo" : ""].join(" ").trim();
+  const detalle = c.error || (c.sin_respuesta ? "La app se reinició mientras se enviaba. Verifique en SIESA." : "");
+  return el("tr", { class: clases || null },
+    el("td", { text: ptCuando(c.fecha), style: "white-space:nowrap" }),
+    el("td", { text: String(c.op) }),
+    el("td", {},
+      c.item || el("span", { class: "apagado", text: "OP fuera de la lista sincronizada" }),
+      c.marca ? el("div", { class: "apagado", text: c.marca }) : null),
+    el("td", { class: "num", text: num(c.cantidad) }),
+    el("td", {}, el("span", { class: "estado" }, iconoEstado(...icono), c.estado_nombre)),
+    el("td", { class: "detalle", text: detalle }),
+    el("td", {}, reintentable
+      ? el("button", { type: "button", class: "boton-texto", text: "Reintentar",
+                       onclick: (ev) => ptReintentar(c, ev.currentTarget) })
+      : null));
+}
+
+async function ptCargarLista() {
+  const pt = estado.pt;
+  clearTimeout(pt.temporizador);
+  let rapido = false;
+  try {
+    const d = await api(`/pt/api/cargas?limite=${PT_LIMITE}`);
+    $("pt-tabla").tBodies[0].replaceChildren(...d.cargas.map(ptFila));
+    $("pt-vacio").hidden = d.cargas.length > 0;
+    if (d.cargas.some((c) => c.id === pt.resaltar)) pt.resaltar = null;   // se resalta una sola vez
+    rapido = d.cargas.some((c) => c.estado === 0 && !c.sin_respuesta);
+    $("actualizado").textContent = `Actualizado ${fmtHora.format(new Date())}`;
+  } catch (e) {
+    if (!(e instanceof NoAutorizado)) $("actualizado").textContent = "Sin conexión con el servidor";
+  } finally {
+    clearTimeout(pt.temporizador);
+    if (estado.vista === "pt" && document.visibilityState === "visible") {
+      pt.temporizador = setTimeout(ptCargarLista, rapido ? PT_SONDEO_RAPIDO_MS : PT_SONDEO_LENTO_MS);
+    }
+  }
+}
+
+async function cargarPt() {
+  $("pt-bloqueado").hidden = estado.pt.registrar !== false;
+  await ptCargarLista();
+  if (!document.querySelector("dialog[open]")) $("pt-codigo").focus();
+}
+
+// Qué abre la clave de este navegador: con la de estación (PT_API_KEY) solo se ve la pestaña de producto terminado
+async function detectarAlcance() {
+  try {
+    const a = await api("/pt/api/acceso");
+    estado.soloPt = !a.panel;
+    estado.pt.registrar = a.registrar;
+  } catch (e) {
+    if (!(e instanceof NoAutorizado)) console.error(e);
+  }
+  for (const a of document.querySelectorAll(".pestanas a")) a.hidden = estado.soloPt && a.dataset.vista !== "pt";
 }
 
 // ================================================================ configuración (clave y usuario)
@@ -818,7 +1139,8 @@ $("dialogo-config").addEventListener("close", () => {
   const usuario = $("config-usuario").value.trim();
   clave ? localStorage.setItem(CLAVE_API, clave) : localStorage.removeItem(CLAVE_API);
   usuario ? localStorage.setItem(CLAVE_USUARIO, usuario) : localStorage.removeItem(CLAVE_USUARIO);
-  cargarVista();
+  ptOlvidarOp();
+  detectarAlcance().then(irAVista);
 });
 
 // ================================================================ eventos
@@ -855,7 +1177,48 @@ $("btn-marcar-enviado").addEventListener("click", async () => {
 });
 
 for (const id of ["f-car-desde", "f-car-hasta"]) $(id).addEventListener("change", cargarVista);
+$("f-car-documento").addEventListener("change", pintarCargues);
 $("f-car-texto").addEventListener("input", pintarCargues);
+
+// Producto terminado: la pistola termina con Enter; el foco pasa de inmediato a las cajas para que lo que el
+// operario escriba antes de que responda el servidor no caiga en el código. La OP se busca mientras tanto.
+$("pt-codigo").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  ev.preventDefault();
+  if (!$("pt-codigo").value.trim()) return;
+  $("pt-cajas").focus();
+  $("pt-cajas").select();
+  ptConsultarCodigo().then((op) => {
+    if (!op && estado.pt.op === null && !estado.pt.enCurso && !$("pt-cajas").value) {
+      $("pt-codigo").focus();
+      $("pt-codigo").select();
+    }
+  });
+});
+$("pt-codigo").addEventListener("input", () => {
+  $("pt-mensaje").hidden = true;
+  const codigo = $("pt-codigo").value.trim();
+  const vigente = (estado.pt.op && estado.pt.op.codigo) || (estado.pt.enCurso && estado.pt.enCurso.codigo);
+  if (vigente && vigente !== codigo) ptOlvidarOp();
+});
+$("pt-codigo").addEventListener("change", ptConsultarCodigo);
+$("pt-cajas").addEventListener("input", ptActualizarTotal);
+$("pt-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  ptCargar();
+});
+
+// En producto terminado, si el foco quedó fuera de los campos, lo que lea la pistola va al código SIESA
+document.addEventListener("keydown", (ev) => {
+  if (estado.vista !== "pt" || document.querySelector("dialog[open]") || !$("cajon").hidden) return;
+  const t = ev.target;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
+  if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) $("pt-codigo").focus();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && estado.vista === "pt") ptCargarLista();
+});
 $("btn-exportar").addEventListener("click", exportarCargues);
 
 for (const n of document.querySelectorAll("[data-cerrar-cajon]")) n.addEventListener("click", cerrarDetalle);
@@ -877,4 +1240,4 @@ setInterval(() => {
       !document.querySelector("dialog[open]")) cargarVista();
 }, 60000);
 
-irAVista();
+detectarAlcance().then(irAVista);

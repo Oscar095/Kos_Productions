@@ -1,5 +1,6 @@
 """Cargue de producto terminado (EPT) con pistola lectora de códigos de barras.
 
+La pantalla es la pestaña "Producto terminado" del panel (/panel/#pt); este módulo es su API (/pt/api).
 Migrado de Proyecto-Banda (app Flask "CargasPTKOS", commit c50ff1e): lee el código SIESA de la etiqueta igual,
 usa el mismo conector de entregas (API_CARGUES_SIESA, documento EPT) y la misma tabla cargas_pt. Por eso las
 dos apps pueden funcionar en paralelo mientras se cambian las estaciones de la pistola.
@@ -18,10 +19,11 @@ Estados de cargas_pt (los mismos de la app anterior): 0 = enviando, 1 = cargado,
 import json
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import requests
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -312,6 +314,17 @@ def _op_del_codigo(codigo):
             f"La OP {op} no está en las OP sincronizadas con producto terminado ({TIPO_INV_PT}). "
             "Si es nueva, espere la próxima actualización de OPs."))
     return op, por_caja, datos
+
+
+@router.get("/acceso")
+def acceso(x_api_key: str | None = Header(default=None)):
+    """Qué abre la clave de este navegador (si llegó aquí, ya sirve para producto terminado).
+
+    panel: también abre el resto del panel (es la API_KEY general, o no hay API_KEY configurada).
+    registrar: hay alguna clave configurada en Azure; sin ella no se pueden registrar cargues.
+    """
+    panel = not config.API_KEY or secrets.compare_digest((x_api_key or "").encode(), config.API_KEY.encode())
+    return {"panel": bool(panel), "registrar": bool(config.API_KEY or config.PT_API_KEY)}
 
 
 @router.get("/codigo")
