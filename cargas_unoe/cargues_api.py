@@ -1,8 +1,7 @@
 """Envía a SIESA (entregas EPP) los registros pendientes de registro_produccion (endpoint /cargar-siesa).
 
-Estados de registro_produccion.registro_siesa:
-    0 = pendiente, 1 = enviado, 3 = rechazado por SIESA o sin respuesta,
-    4 = rechazado al ajustar el componente (ver cambio_cant_op).
+Los estados de registro_produccion.registro_siesa están en registros.py.
+Cada cambio de estado queda en registro_siesa_log (historial que muestra el panel).
 """
 import logging
 import os
@@ -19,11 +18,12 @@ from sqlalchemy import text
 import config
 from connekta import HEADERS, cantidad_siesa
 from db import bloqueo, engine
+from registros import CON_ERROR, ENVIADO, anotar, marcar
 from cambio_lotes_impre import cambiar_lotes, crear_lote, lote_bodega
 from cambio_cant_op import ERROR_CANTIDAD_COMPONENTE, cambiar_componente
 from eliminar_comp import componente, tpk
 
-PENDIENTE, ENVIADO, CON_ERROR = 0, 1, 3
+ORIGEN = "cargar-siesa"
 
 
 def _leer_pendientes():
@@ -53,32 +53,6 @@ def _leer_pendientes():
         df_op = pd.read_sql(text("SELECT * FROM op_numeros"), conn)
         df_op["und_medida"] = df_op["und_medida"].astype(str).str.strip()
     return df, df_op
-
-
-def _marcar(id_registro, estado, detalle=None):
-    """Guarda el resultado de un registro apenas SIESA responde (una transacción por registro).
-
-    Así, si el proceso falla más adelante, lo ya enviado queda marcado y no se reenvía duplicado.
-    """
-    with engine.begin() as conn:
-        if detalle is None:
-            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado WHERE id = :id"),
-                         {"estado": estado, "id": id_registro})
-        else:
-            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado, resultado_siesa = :detalle "
-                              "WHERE id = :id"),
-                         {"estado": estado, "detalle": detalle, "id": id_registro})
-
-
-def _anotar(id_registro, observacion):
-    """Deja el motivo en resultado_siesa sin cambiar el estado: el registro sigue pendiente y se reintenta."""
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("UPDATE registro_produccion SET resultado_siesa = :obs "
-                              "WHERE id = :id AND registro_siesa = 0"),
-                         {"obs": observacion[:500], "id": id_registro})
-    except Exception:
-        logging.exception("No se pudo anotar la observación del registro %s", id_registro)
 
 
 def _texto(valor):
@@ -140,8 +114,8 @@ def _enviar_pendientes():
             )
             if df_op.loc[filtro].empty:
                 logging.info("Registro %s: Docto %s no está en op_numeros", row["id"], row["Docto"])
-                _anotar(row["id"], f"Pendiente: la OP {row['Docto']} no está en op_numeros "
-                                   f"para {row['tipo_inv']} / {row['und']}")
+                anotar(row["id"], f"Pendiente: la OP {row['Docto']} no está en op_numeros "
+                                  f"para {row['tipo_inv']} / {row['und']}", origen=ORIGEN)
                 continue
 
             op = df_op.loc[filtro].iloc[0]
@@ -160,6 +134,7 @@ def _enviar_pendientes():
                 crear_lote(lote_rollo, item, ext1, ext2)
 
             fecha = row["Fecha"].strftime('%Y%m%d') if isinstance(row["Fecha"], datetime) else row["Fecha"]
+            bodega = bodega_entrega(op["bodega"])
             payload = {
                 "Documentos": [
                     {
@@ -180,7 +155,7 @@ def _enviar_pendientes():
                         "f470_codigo_barras": "",
                         "f470_id_ext1_detalle": str(ext1),
                         "f470_id_ext2_detalle": str(ext2),
-                        "f470_id_bodega": bodega_entrega(op["bodega"]),
+                        "f470_id_bodega": bodega,
                         "f470_id_lote": str(lote),
                         "f470_cant_base_entrega": cantidad_siesa(cantidad_carga)
                     }
@@ -189,7 +164,7 @@ def _enviar_pendientes():
         except Exception as e:
             logging.warning("Registro %s (Docto %s): no se pudo preparar: %s", row["id"], row["Docto"], e,
                             exc_info=True)
-            _anotar(row["id"], f"Pendiente, no se pudo preparar: {type(e).__name__}: {e}")
+            anotar(row["id"], f"Pendiente, no se pudo preparar: {type(e).__name__}: {e}", origen=ORIGEN)
             continue
 
         # 2. Enviar la entrega a SIESA
@@ -199,16 +174,17 @@ def _enviar_pendientes():
         except requests.RequestException as e:
             # No se sabe si SIESA alcanzó a registrarla: se marca con error para revisarla y no reenviarla a ciegas.
             logging.error("Registro %s: sin respuesta de SIESA: %s", row["id"], e)
-            _marcar(row["id"], CON_ERROR,
-                    f"Sin respuesta de SIESA ({type(e).__name__}). Verificar en SIESA antes de reenviar.")
+            marcar(row["id"], CON_ERROR,
+                   f"Sin respuesta de SIESA ({type(e).__name__}). Verificar en SIESA antes de reenviar.",
+                   origen=ORIGEN, bodega=bodega, cantidad=cantidad_carga)
             continue
 
         # 3. Guardar el resultado
         if response.status_code == 200:
             try:
-                _marcar(row["id"], ENVIADO)
-                logging.info("Registro %s enviado a SIESA (bodega %s).", row["id"],
-                             payload["Movimientos"][0]["f470_id_bodega"])
+                marcar(row["id"], ENVIADO, origen=ORIGEN, bodega=bodega, cantidad=cantidad_carga,
+                       limpiar_detalle=True)
+                logging.info("Registro %s enviado a SIESA (bodega %s).", row["id"], bodega)
             except Exception:
                 logging.critical("ATENCIÓN: SIESA recibió el registro %s pero no se pudo marcar como enviado. "
                                  "Márquelo con registro_siesa = 1 para no duplicarlo.", row["id"], exc_info=True)
@@ -217,7 +193,7 @@ def _enviar_pendientes():
                 # Reversa del traslado: el rollo vuelve a la bodega de planta
                 tpk(cantidad_carga, lote_rollo, item_compo, config.BODEGA_CONSUMO_ROLLOS, config.BODEGA_PLANTA)
             detalle = _detalle_error(response)
-            _marcar(row["id"], CON_ERROR, detalle)
+            marcar(row["id"], CON_ERROR, detalle, origen=ORIGEN, bodega=bodega, cantidad=cantidad_carga)
             logging.error("Registro %s rechazado por SIESA: %s", row["id"], detalle)
             if detalle == ERROR_CANTIDAD_COMPONENTE:
                 corregir_componentes = True

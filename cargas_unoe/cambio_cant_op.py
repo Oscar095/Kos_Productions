@@ -1,7 +1,9 @@
 """Ajusta la cantidad requerida del componente (rollo) en la OP cuando SIESA rechaza la entrega por cantidad.
 
 Se ejecuta desde cargues_api cuando SIESA responde "5-Argument 'Number' is not a valid value.".
-Los registros corregidos vuelven a estado 0 para que el siguiente /cargar-siesa los reenvíe.
+- Si el ajuste cambia el componente, el registro vuelve a estado 0 para que el siguiente /cargar-siesa lo reenvíe.
+- Si el ajuste no cambia nada, o el registro ya se ajustó antes y SIESA lo volvió a rechazar, queda en estado 4
+  (requiere revisión) con el motivo: así no se repite el ciclo rechazo → ajuste → reenvío cada hora.
 """
 import logging
 import os
@@ -18,22 +20,47 @@ import config
 import consulta_sql_bodega019
 from connekta import HEADERS, cantidad_siesa
 from db import engine
+from registros import CON_ERROR, PENDIENTE, REQUIERE_REVISION, contar_en_historial, marcar
 from eliminar_comp import componente
 from cambio_lotes_impre import cant_componente_op
 
 ERROR_CANTIDAD_COMPONENTE = "5-Argument 'Number' is not a valid value."
+ORIGEN = "ajuste-componente"
+MAX_AJUSTES_POR_REGISTRO = 1  # Ajustes automáticos antes de pedir revisión manual
+_TOLERANCIA = 0.0001
 
 
-def _marcar(id_registro, estado, detalle=None):
-    """Guarda el resultado de un registro apenas se conoce (una transacción por registro)."""
-    with engine.begin() as conn:
-        if detalle is None:
-            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado WHERE id = :id"),
-                         {"estado": estado, "id": id_registro})
-        else:
-            conn.execute(text("UPDATE registro_produccion SET registro_siesa = :estado, resultado_siesa = :detalle "
-                              "WHERE id = :id"),
-                         {"estado": estado, "detalle": detalle, "id": id_registro})
+def formato_numero(valor):
+    """1336.4 -> '1.336,4'; 164000 -> '164.000'."""
+    texto = f"{float(valor):,.4f}".rstrip("0").rstrip(".")
+    return texto.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def decidir_ajuste(*, docto, cantidad_op, cantidad_reporte, pendiente_op, cant_componente_op_req,
+                   cantidad_comp_op, cantidad_pendiente_comp, ajustes_previos):
+    """Decide qué hacer con un registro rechazado por cantidad.
+
+    Devuelve (nueva_cantidad_componente, None) si hay que ajustar el componente en la OP,
+    o (None, motivo) si el ajuste no resuelve nada y el registro requiere revisión.
+    """
+    kilos_requeridos = (cant_componente_op_req / cantidad_op) * cantidad_reporte
+    if kilos_requeridos > cantidad_comp_op and cantidad_pendiente_comp < cantidad_comp_op:
+        nueva = (cantidad_comp_op * cantidad_op) / cantidad_reporte
+    else:
+        nueva = cant_componente_op_req
+
+    sin_cambio = abs(nueva - cant_componente_op_req) < _TOLERANCIA
+    if not sin_cambio and ajustes_previos < MAX_AJUSTES_POR_REGISTRO:
+        return nueva, None
+
+    if cantidad_reporte > pendiente_op + _TOLERANCIA:
+        motivo = (f"Requiere revisión: se reportaron {formato_numero(cantidad_reporte)} y la OP {docto} solo tiene "
+                  f"{formato_numero(pendiente_op)} pendientes. El ajuste automático del componente no aplica.")
+    else:
+        razon = "ya se había ajustado y SIESA lo volvió a rechazar" if ajustes_previos else "el ajuste no cambia nada"
+        motivo = (f"Requiere revisión: SIESA rechazó la cantidad ({ERROR_CANTIDAD_COMPONENTE}) y el ajuste automático "
+                  f"del componente no la resuelve: {razon} (requerido {formato_numero(cant_componente_op_req)} kg).")
+    return None, motivo
 
 
 def _leer_registros_con_error():
@@ -54,8 +81,8 @@ def _leer_registros_con_error():
                 LEFT JOIN maquinas m ON rp.maquina = m.Id
                 LEFT JOIN personal_planta pp ON rp.operario = pp.Id
                 LEFT JOIN centro_costos cc ON m.centro_costos_id = cc.Id
-            WHERE registro_siesa = 3
-        """), conn)
+            WHERE registro_siesa = :estado
+        """), conn, params={"estado": CON_ERROR})
         df["resultado_siesa"] = df["resultado_siesa"].astype(str).str.strip()
 
         df_op = pd.read_sql(text("SELECT * FROM op_numeros"), conn)
@@ -107,20 +134,26 @@ def cambiar_componente():
             ext1 = df_op.loc[filtro, "ext1"].values[0]
             ext2 = df_op.loc[filtro, "ext2"].values[0]
             cantidad_op = float(df_op.loc[filtro, "cantidad"].values[0])  # Cantidad original en la OP
+            pendiente_op = float(df_op.loc[filtro, "cant_pendiente"].values[0])  # Lo que le queda a la OP
             cantidad_reporte = float(row["Cantidad"])  # Cantidad reportada en el registro
             cant_componente_op_req = float(df_op.loc[filtro_rollos, "cantidad"].values[0])
             id_comp = componente(row["Docto"], item)  # Componente predeterminado
             cantidad_comp_op = float(cant_componente_op(ext1, ext2, id_comp))  # Inventario del componente
             cantidad_pendiente_comp = float(df_op.loc[filtro_rollos, "cant_pendiente"].values[0])
-            kilos_requeridos = (cant_componente_op_req / cantidad_op) * cantidad_reporte
 
-            logging.info("Docto %s: componente %s, inventario %s kg, OP %s, reporte %s, requeridos %s kg",
-                         row["Docto"], id_comp, cantidad_comp_op, cantidad_op, cantidad_reporte, kilos_requeridos)
+            nueva_cant_comp, motivo = decidir_ajuste(
+                docto=row["Docto"], cantidad_op=cantidad_op, cantidad_reporte=cantidad_reporte,
+                pendiente_op=pendiente_op, cant_componente_op_req=cant_componente_op_req,
+                cantidad_comp_op=cantidad_comp_op, cantidad_pendiente_comp=cantidad_pendiente_comp,
+                ajustes_previos=contar_en_historial(row["id"], ORIGEN, PENDIENTE))
 
-            if kilos_requeridos > cantidad_comp_op and cantidad_pendiente_comp < cantidad_comp_op:
-                nueva_cant_comp = (cantidad_comp_op * cantidad_op) / cantidad_reporte
-            else:
-                nueva_cant_comp = cant_componente_op_req
+            logging.info("Docto %s: componente %s, inventario %s kg, OP %s (pendiente %s), reporte %s, "
+                         "requerido %s kg -> %s", row["Docto"], id_comp, cantidad_comp_op, cantidad_op, pendiente_op,
+                         cantidad_reporte, cant_componente_op_req, nueva_cant_comp if motivo is None else "revisión")
+
+            if motivo is not None:
+                marcar(row["id"], REQUIERE_REVISION, motivo, origen=ORIGEN)
+                continue
 
             payload = {
                 "Movimientos Versión": [
@@ -158,14 +191,18 @@ def cambiar_componente():
             continue
 
         if response.status_code == 200:
-            _marcar(row["id"], 0)  # Vuelve a pendiente para reenviarlo
+            # Vuelve a pendiente para reenviarlo; el ajuste queda en el historial
+            marcar(row["id"], PENDIENTE, origen=ORIGEN, limpiar_detalle=True,
+                   nota_historial=f"Componente {id_comp} ajustado de {formato_numero(cant_componente_op_req)} a "
+                                  f"{formato_numero(nueva_cant_comp)} kg; pendiente de reenvío.")
             logging.info("Registro %s: componente ajustado, queda pendiente para reenvío.", row["id"])
         else:
             try:
                 detalle = response.json().get("detalle", [{}])[0].get("f_detalle") or None
             except Exception:
                 detalle = None
-            _marcar(row["id"], 4, detalle)
+            marcar(row["id"], REQUIERE_REVISION,
+                   detalle or f"HTTP {response.status_code} de SIESA al ajustar el componente.", origen=ORIGEN)
             logging.error("Registro %s: error ajustando componente: %s - %s", row["id"], response.status_code,
                           response.text)
 
