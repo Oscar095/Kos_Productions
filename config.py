@@ -46,6 +46,9 @@ TIMEOUT_SIESA = int(_env("TIMEOUT_SIESA", "120"))
 # --- Seguridad de los endpoints ---
 # Variable de entorno API_KEY: si está definida, cada llamada debe enviar la cabecera HTTP X-API-Key con este valor.
 API_KEY = _env("API_KEY")
+# Clave de las estaciones de la pistola (pantalla /pt/): solo abre los endpoints de producto terminado.
+# Las estaciones también aceptan API_KEY. Sin ninguna de las dos, /pt/ solo consulta: no registra cargues.
+PT_API_KEY = _env("PT_API_KEY")
 
 # Entregas EPP en la bodega de la línea de la OP (1, por defecto) o siempre en planta 026 (0).
 # Permite volver a 026 desde Azure (variable ENTREGA_EN_BODEGA_OP=0) sin desplegar código.

@@ -1,0 +1,156 @@
+/* Cargue de producto terminado · Kos Productions
+   Mismos colores por rol que el panel (/panel/), en claro y oscuro. El estado nunca va solo en color:
+   siempre con símbolo y texto. */
+:root {
+  color-scheme: light;
+  --pagina: #f9f9f9;
+  --superficie: #ffffff;
+  --superficie-2: #f3f3f3;
+  --tinta: #191919;
+  --tinta-2: #666666;
+  --rejilla: #e7e7e7;
+  --eje: #c2c2c2;
+  --borde: rgba(11, 11, 11, 0.10);
+  --acento: #257de0;
+  --acento-tinta: #1b64be;
+  --bien: #0aac23;
+  --alerta: #fbb315;
+  --serio: #f18a59;
+  --critico: #dc3c3d;
+  --bien-texto: #006c10;
+  --critico-texto: #b42526;
+  --sombra: 0 8px 28px rgba(0, 0, 0, 0.14);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --pagina: #0b0b0b;
+    --superficie: #191919;
+    --superficie-2: #222222;
+    --tinta: #efefef;
+    --tinta-2: #9c9c9c;
+    --rejilla: #303030;
+    --eje: #474747;
+    --borde: rgba(255, 255, 255, 0.10);
+    --acento: #338ced;
+    --acento-tinta: #84b9f3;
+    --bien-texto: #53c556;
+    --critico-texto: #eb6263;
+    --sombra: 0 8px 28px rgba(0, 0, 0, 0.5);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--pagina); color: var(--tinta); font-size: 15px; line-height: 1.45; }
+h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.sub { color: var(--tinta-2); font-size: 13px; font-weight: 400; }
+button, input { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+.oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
+
+/* ------------------------------------------------------------ barra superior */
+.barra {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; gap: 14px;
+  padding: 8px 20px; background: var(--superficie); border-bottom: 1px solid var(--borde);
+}
+.logo { height: 44px; width: auto; border-radius: 6px; display: block; }
+.marca { display: flex; flex-direction: column; line-height: 1.2; flex: 1; min-width: 0; }
+.marca strong { font-size: 16px; }
+.marca span { color: var(--tinta-2); font-size: 12px; }
+.acciones-barra { display: flex; align-items: center; gap: 6px; }
+.actualizado { color: var(--tinta-2); font-size: 12px; }
+
+/* ------------------------------------------------------------ botones */
+.boton, .boton-texto, .boton-icono {
+  border: 1px solid transparent; border-radius: 8px; cursor: pointer; padding: 8px 14px; font-weight: 500; background: none;
+}
+.boton { background: var(--acento); color: #fff; }
+.boton:hover { filter: brightness(1.08); }
+.boton:disabled { opacity: 0.55; cursor: not-allowed; filter: none; }
+.boton.secundario { background: var(--superficie); color: var(--tinta); border-color: var(--eje); }
+.boton.secundario:hover { background: var(--superficie-2); filter: none; }
+.boton-grande { font-size: 17px; padding: 12px 20px; min-height: 50px; }
+.boton-texto { color: var(--acento-tinta); padding: 6px 8px; }
+.boton-texto:hover { background: var(--superficie-2); }
+.boton-icono { width: 38px; height: 38px; padding: 0; display: inline-grid; place-items: center; color: var(--tinta-2); }
+.boton-icono:hover { background: var(--superficie-2); color: var(--tinta); }
+.boton-icono svg { width: 18px; height: 18px; }
+
+/* ------------------------------------------------------------ estructura */
+main { max-width: 1100px; margin: 0 auto; padding: 18px 20px 48px; display: flex; flex-direction: column; gap: 16px; }
+.tarjeta { background: var(--superficie); border: 1px solid var(--borde); border-radius: 12px; padding: 18px 20px; }
+
+/* ------------------------------------------------------------ formulario */
+.form-cargue { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; max-width: 640px; }
+.form-cargue label { font-weight: 500; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+input[type="text"], input[type="number"], input[type="password"] {
+  background: var(--superficie); border: 1px solid var(--eje); border-radius: 8px; padding: 8px 12px; min-height: 38px; width: 100%;
+}
+.campo-grande { font-size: 20px; min-height: 52px !important; font-variant-numeric: tabular-nums; }
+.fila-cajas { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 6px 16px; align-items: end; }
+.fila-cajas label { margin-bottom: 4px; }
+.total { margin: 0 0 12px; font-size: 15px; color: var(--tinta-2); }
+.total b { color: var(--tinta); font-size: 20px; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) { .fila-cajas { grid-template-columns: 1fr; } .total { margin: 0; } }
+
+/* Lo que se va a cargar (OP leída) */
+.op { border: 1px solid var(--borde); border-radius: 10px; padding: 10px 14px; background: var(--superficie-2); }
+.op .op-titulo { font-weight: 600; font-size: 16px; }
+.op .op-datos { color: var(--tinta-2); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.op .op-datos b { color: var(--tinta); font-weight: 600; font-variant-numeric: tabular-nums; }
+.op.error { border-color: var(--critico); background: color-mix(in srgb, var(--critico) 8%, var(--superficie)); }
+.op.buscando { color: var(--tinta-2); }
+.op .estado { font-weight: 500; }
+
+.mensaje { margin: 0; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--borde); display: flex; gap: 8px; align-items: flex-start; }
+.mensaje.bien { border-color: var(--bien); background: color-mix(in srgb, var(--bien) 8%, var(--superficie)); }
+.mensaje.critico { border-color: var(--critico); background: color-mix(in srgb, var(--critico) 8%, var(--superficie)); }
+.mensaje .icono-estado { margin-top: 2px; }
+
+/* Ícono de estado: color + símbolo + texto */
+.icono-estado {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  display: inline-grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; line-height: 1;
+}
+.icono-estado.bien { background: var(--bien); }
+.icono-estado.alerta { background: var(--alerta); color: #0b0b0b; }
+.icono-estado.serio { background: var(--serio); color: #0b0b0b; }
+.icono-estado.critico { background: var(--critico); }
+.icono-estado.girando { background: none; border: 2px solid var(--alerta); border-right-color: transparent; animation: girar 0.8s linear infinite; }
+@keyframes girar { to { transform: rotate(360deg); } }
+.estado { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* ------------------------------------------------------------ lista */
+.tarjeta-tabla { padding: 0; overflow: hidden; }
+.cabeza-lista { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 14px 18px; border-bottom: 1px solid var(--rejilla); }
+.contenedor-tabla { overflow-x: auto; }
+.tabla { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tabla th {
+  text-align: left; font-weight: 500; color: var(--tinta-2); font-size: 12px;
+  padding: 8px 12px; border-bottom: 1px solid var(--rejilla); white-space: nowrap;
+}
+.tabla td { padding: 9px 12px; border-bottom: 1px solid var(--rejilla); vertical-align: top; }
+.tabla .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tabla .apagado { color: var(--tinta-2); font-size: 12px; }
+.tabla .detalle { color: var(--tinta-2); font-size: 12px; max-width: 360px; overflow-wrap: anywhere; }
+.tabla tr.con-error td { background: color-mix(in srgb, var(--critico) 6%, var(--superficie)); }
+.tabla tr.nuevo td { animation: resaltar 2.5s ease-out; }
+@keyframes resaltar { from { background: color-mix(in srgb, var(--acento) 18%, var(--superficie)); } }
+.vacio { padding: 28px 16px; text-align: center; color: var(--tinta-2); margin: 0; }
+
+/* ------------------------------------------------------------ diálogos */
+dialog {
+  border: 1px solid var(--borde); border-radius: 12px; padding: 20px 22px; width: min(460px, calc(100% - 32px));
+  background: var(--superficie); color: var(--tinta); box-shadow: var(--sombra);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+dialog form { display: flex; flex-direction: column; gap: 14px; }
+dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+dialog p { margin: 0; }
+.dialogo-botones { display: flex; gap: 8px; flex-wrap: wrap; }
+.avisos-lista { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }

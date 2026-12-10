@@ -10,7 +10,7 @@ from typing import Literal
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                     stream=sys.stdout)
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,6 +23,7 @@ import config
 import consulta_sql_bodega019 as bodega019
 import consultas_sql_excel as consultas
 import problemas
+import producto_terminado
 from cargas_unoe.cargues_api import enviar_datos_a_siesa
 from db import en_curso, engine
 from registros import (CON_ERROR, ENVIADO, NOMBRES_ESTADO, PENDIENTE, REQUIERE_REVISION,
@@ -32,11 +33,29 @@ HORA_COLOMBIA = timezone(timedelta(hours=-5))
 PROCESOS = ("cargar-siesa", "actualizar-consultas", "actualizar-bodega019")
 VENTANA_PROBLEMAS_DIAS = 60  # Igual que cargar-siesa: solo reintenta registros de los últimos 2 meses
 CARPETA_PANEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel")
+CARPETA_PT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pt")
 
 
 def verificar_api_key(x_api_key: str | None = Header(default=None)):
     """Si API_KEY está configurada, exige la cabecera X-API-Key con ese valor."""
     if config.API_KEY and not secrets.compare_digest((x_api_key or "").encode(), config.API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Falta la cabecera X-API-Key o no es válida")
+
+
+def verificar_clave_pt(request: Request, x_api_key: str | None = Header(default=None)):
+    """Producto terminado acepta API_KEY o PT_API_KEY (la de las estaciones, que no abre el resto de la API).
+
+    Sin ninguna de las dos configurada solo se puede consultar: registrar cargues crea documentos en SIESA,
+    así que exige que la API esté protegida (como las acciones manuales del panel).
+    """
+    claves = [c for c in (config.API_KEY, config.PT_API_KEY) if c]
+    if not claves:
+        if request.method != "GET":
+            raise HTTPException(status_code=403, detail="Para registrar cargues desde esta pantalla hay que "
+                                                        "configurar PT_API_KEY en Azure.")
+        return
+    recibida = (x_api_key or "").encode()
+    if not any(secrets.compare_digest(recibida, c.encode()) for c in claves):
         raise HTTPException(status_code=401, detail="Falta la cabecera X-API-Key o no es válida")
 
 
@@ -371,6 +390,9 @@ def accion_registros(cuerpo: AccionRegistros, background_tasks: BackgroundTasks)
 
 
 app.include_router(api)
+# Cargue de producto terminado con pistola (pantalla /pt/); va antes del montaje de /pt para que /pt/api no
+# lo atiendan los archivos estáticos
+app.include_router(producto_terminado.router, prefix="/pt/api", dependencies=[Depends(verificar_clave_pt)])
 
 
 # ---------------------------------------------------------------- panel web (público; los datos exigen la API key)
@@ -389,7 +411,13 @@ def inicio():
     return RedirectResponse("/panel/")
 
 
+@app.get("/pt", include_in_schema=False)
+def inicio_pt():
+    return RedirectResponse("/pt/")
+
+
 app.mount("/panel", _ArchivosPanel(directory=CARPETA_PANEL, html=True), name="panel")
+app.mount("/pt", _ArchivosPanel(directory=CARPETA_PT, html=True), name="pt")
 
 
 if __name__ == "__main__":
